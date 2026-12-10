@@ -31,6 +31,7 @@ export interface TargetCompany {
   // Latest pipeline run (backend/main.py's claim_run); null = never run.
   run_status: RunStatus | null;
   run_started_at: string | null;
+  run_heartbeat_at: string | null;
   run_finished_at: string | null;
   created_at: string;
 }

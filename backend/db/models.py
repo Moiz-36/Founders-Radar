@@ -39,6 +39,8 @@ class TargetCompany(Base):
     run_status: Mapped[str | None] = mapped_column(String)
     run_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     run_finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    run_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     competitors: Mapped[list["Competitor"]] = relationship(back_populates="target_company")

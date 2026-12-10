@@ -17,6 +17,8 @@ import os
 import re
 import time
 from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from openai import OpenAI, RateLimitError
 
@@ -58,10 +60,29 @@ def _rate_limit_wait(error: RateLimitError) -> float:
     return 20.0
 
 
+# Seconds of rate-limit waiting still allowed in this request, or None for no limit. Set by
+# request handlers the frontend waits on with a time limit (see wait_budget).
+_wait_budget: ContextVar[float | None] = ContextVar("llm_wait_budget", default=None)
+
+
+@contextmanager
+def wait_budget(seconds: float) -> Iterator[None]:
+    """Inside this block, complete_json only waits out a rate limit if the wait still fits in
+    `seconds` in total; otherwise it raises at once. For requests whose caller gives up after a
+    fixed time (find.md #12): failing fast beats finishing after the caller has left, which
+    invites a retry that overlaps the still-running first attempt."""
+    token = _wait_budget.set(seconds)
+    try:
+        yield
+    finally:
+        _wait_budget.reset(token)
+
+
 def complete_json(system_prompt: str, user_message: str, max_tokens: int = 2048) -> dict:
     """One JSON-mode completion, parsed. Raises on an empty or non-JSON answer rather than
     returning something partial — callers decide how to degrade. Waits out Groq's per-minute
-    rate limit (see RATE_LIMIT_RETRIES) instead of failing on the first 429."""
+    rate limit (see RATE_LIMIT_RETRIES) instead of failing on the first 429, within the
+    current wait_budget if one is set."""
     for attempt in range(RATE_LIMIT_RETRIES + 1):
         try:
             return _complete_json_once(system_prompt, user_message, max_tokens)
@@ -69,6 +90,11 @@ def complete_json(system_prompt: str, user_message: str, max_tokens: int = 2048)
             if attempt == RATE_LIMIT_RETRIES:
                 raise
             wait = _rate_limit_wait(error)
+            budget = _wait_budget.get()
+            if budget is not None:
+                if wait > budget:
+                    raise
+                _wait_budget.set(budget - wait)
             logger.warning("Groq rate limit hit, retrying in %.0fs (attempt %d)", wait, attempt + 1)
             time.sleep(wait)
     raise AssertionError("unreachable")

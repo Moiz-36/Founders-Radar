@@ -660,3 +660,11 @@ DROP POLICY IF EXISTS "owner or shared read access" ON chat_messages;
 DROP POLICY IF EXISTS "own messages only" ON chat_messages;
 CREATE POLICY "own messages only" ON chat_messages
     FOR SELECT USING (user_id = auth.uid());
+
+-- Run heartbeat (2026-12-10, find.md #16/#17). A run writes run_heartbeat_at every minute while
+-- it's alive; one with no heartbeat for 5 minutes is treated as dead (its instance was shut
+-- down) and may be started again, instead of blocking "Run now" for 45 minutes. A slow but
+-- alive run keeps beating, so it's never claimed twice. run_id identifies the current run, so
+-- an older run that finally ends can't overwrite a newer run's status.
+ALTER TABLE target_companies ADD COLUMN IF NOT EXISTS run_heartbeat_at TIMESTAMPTZ;
+ALTER TABLE target_companies ADD COLUMN IF NOT EXISTS run_id UUID;

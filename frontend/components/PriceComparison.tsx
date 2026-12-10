@@ -3,6 +3,7 @@
 import { RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { groupPaidPlans } from "@/lib/priceGroups";
 import type { PricePlan } from "@/lib/types";
 
 // Actual plan prices side by side, from each competitor's pricing page (price_plans, filled in
@@ -109,20 +110,11 @@ export function PriceComparison({
   const nameOf = new Map(competitors.map((c) => [c.id, c.is_self ? `${c.name} (you)` : c.name]));
 
   const all = plans ?? [];
-  let paid = all.filter((p) => p.monthly_price !== null && p.monthly_price > 0);
-  if (cheapestOnly) {
-    const cheapest = new Map<string, PricePlan>();
-    for (const p of paid) {
-      const current = cheapest.get(p.competitor_id);
-      if (!current || p.monthly_price! < current.monthly_price!) cheapest.set(p.competitor_id, p);
-    }
-    paid = Array.from(cheapest.values());
-  }
-  paid = paid.slice().sort((a, b) => a.monthly_price! - b.monthly_price!);
+  // One group per currency and per flat/per-unit pricing: those can't be ranked against each
+  // other (lib/priceGroups.ts).
+  const groups = groupPaidPlans(all, cheapestOnly);
   const unlisted = all.filter((p) => p.price === null || (p.monthly_price === null && p.price !== 0));
   const free = all.filter((p) => p.price === 0);
-  const currencies = new Set(paid.map((p) => p.currency ?? "?"));
-  const max = Math.max(...paid.map((p) => p.monthly_price!), 1);
   const withoutPlans = competitors.filter((c) => !all.some((p) => p.competitor_id === c.id));
   const selectedPlan = all.find((p) => p.id === selected) ?? null;
 
@@ -153,7 +145,7 @@ export function PriceComparison({
           {!compact && "Hover or click a bar for details."}
         </p>
         <div className="flex items-center gap-2">
-          {paid.length > 0 && (
+          {groups.length > 0 && (
             <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-ink dark:text-ink-dark">
               <input
                 type="checkbox"
@@ -182,9 +174,15 @@ export function PriceComparison({
         </p>
       ) : (
         <>
-          {paid.length > 0 && (
-            <div className="space-y-1.5" role="list" aria-label="Plan prices per month">
-              {paid.map((p) => {
+          {groups.map((group) => (
+            <div key={group.key} className="mb-3">
+              {groups.length > 1 && (
+                <p className="mb-1 text-[11px] font-medium uppercase tracking-wide text-ink-muted dark:text-ink-muted-dark">
+                  {group.label}
+                </p>
+              )}
+            <div className="space-y-1.5" role="list" aria-label={`Plan prices per month, ${group.label}`}>
+              {group.plans.map((p) => {
                 const ci = colorIndex.get(p.competitor_id) ?? 0;
                 const active = hovered === p.id || selected === p.id;
                 const dimmed = (hovered || selected) && !active;
@@ -210,7 +208,7 @@ export function PriceComparison({
                       <span
                         className="block h-4 rounded"
                         style={{
-                          width: `${Math.max((p.monthly_price! / max) * 100, 2)}%`,
+                          width: `${Math.max((p.monthly_price! / group.max) * 100, 2)}%`,
                           maxWidth: "calc(100% - 7.5rem)",
                           background: `var(--series-${ci})`,
                           outline: active ? "2px solid var(--chart-ink)" : "none",
@@ -226,7 +224,8 @@ export function PriceComparison({
                 );
               })}
             </div>
-          )}
+            </div>
+          ))}
 
           {selectedPlan && (
             <div className="mt-3 rounded-lg border border-border bg-canvas-dim px-3 py-2 text-xs text-ink dark:border-border-dark dark:bg-canvas-dark dark:text-ink-dark">
@@ -253,10 +252,8 @@ export function PriceComparison({
           )}
 
           <p className="mt-3 text-[11px] leading-relaxed text-ink-muted dark:text-ink-muted-dark">
-            {currencies.size > 1 &&
-              "Prices are in each page's own currency and aren't converted, so compare across currencies with care. "}
-            {currencies.has("?") && "A price without a symbol means the page didn't state its currency clearly. "}
-            Per-seat and flat prices aren&apos;t directly comparable — the unit is shown after each price.
+            Plans are grouped by currency, and per-seat prices are kept apart from flat ones: prices
+            aren&apos;t converted between currencies, so only plans in the same group are ranked against each other.
             {withoutPlans.length > 0 && ` No prices found for: ${withoutPlans.map((c) => c.name).join(", ")}.`}
           </p>
         </>

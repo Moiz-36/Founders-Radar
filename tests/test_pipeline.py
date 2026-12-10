@@ -1,6 +1,7 @@
 """End-to-end pipeline runs against the real (local) database, with the web and the LLM faked."""
 
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -176,9 +177,11 @@ def test_claim_run_is_exclusive_and_recovers_stale_runs(session, company):
     threads = [threading.Thread(target=claim) for _ in range(8)]
     [t.start() for t in threads]
     [t.join() for t in threads]
-    assert results.count(True) == 1
+    assert sum(1 for r in results if r) == 1
 
-    session.execute(update(TargetCompany).values(run_started_at=datetime.now(timezone.utc) - timedelta(hours=1)))
+    session.execute(update(TargetCompany).values(
+        run_started_at=datetime.now(timezone.utc) - timedelta(hours=1),
+        run_heartbeat_at=datetime.now(timezone.utc) - timedelta(hours=1)))
     session.commit()
     assert main.claim_run(company)  # stale run reclaimed
     import uuid
@@ -186,15 +189,65 @@ def test_claim_run_is_exclusive_and_recovers_stale_runs(session, company):
     assert not main.claim_run(uuid.uuid4())
 
 
+def set_run(session, company, started_minutes_ago, heartbeat_minutes_ago):
+    now = datetime.now(timezone.utc)
+    session.execute(update(TargetCompany).where(TargetCompany.id == company).values(
+        run_status="running",
+        run_started_at=now - timedelta(minutes=started_minutes_ago),
+        run_heartbeat_at=None if heartbeat_minutes_ago is None else now - timedelta(minutes=heartbeat_minutes_ago)))
+    session.commit()
+
+
+def test_a_slow_run_that_is_still_alive_is_never_claimed_twice(session, company):
+    # find.md #17: a run slowed down by AI rate limits passed the 45-minute mark and a second
+    # run was started on the same company while the first was still working.
+    set_run(session, company, started_minutes_ago=120, heartbeat_minutes_ago=1)
+    assert not main.claim_run(company)
+
+
+def test_a_run_whose_instance_died_can_be_restarted_within_minutes(session, company):
+    # find.md #16: a run killed with its instance showed "running" for 45 minutes, blocking
+    # "Run now". Without a heartbeat for 5 minutes it counts as dead.
+    set_run(session, company, started_minutes_ago=10, heartbeat_minutes_ago=6)
+    assert main.claim_run(company)
+
+
+def test_heartbeat_is_written_while_a_run_is_going(session, company, monkeypatch):
+    monkeypatch.setattr(main, "RUN_HEARTBEAT_INTERVAL_SECONDS", 0.05)
+    run_id = main.claim_run(company)
+    set_run(session, company, started_minutes_ago=0, heartbeat_minutes_ago=30)
+    seen = {}
+
+    def slow_run(company_id):
+        time.sleep(0.4)
+        with main.SessionLocal() as s:
+            seen["heartbeat"] = s.get(TargetCompany, company_id).run_heartbeat_at
+        return None
+
+    monkeypatch.setattr(main, "run_pipeline_for_target", slow_run)
+    main.execute_claimed_run(company, run_id)
+    assert datetime.now(timezone.utc) - seen["heartbeat"] < timedelta(seconds=5)
+
+
+def test_an_old_run_cannot_overwrite_the_status_of_a_newer_one(session, company):
+    old_run = main.claim_run(company)
+    set_run(session, company, started_minutes_ago=60, heartbeat_minutes_ago=60)
+    new_run = main.claim_run(company)
+    assert new_run and new_run != old_run
+    main._finish_run(company, old_run, "failed")  # the old run finally gives up
+    session.expire_all()
+    assert session.get(TargetCompany, company).run_status == "running"  # the new run's status stands
+    main._finish_run(company, new_run, "done")
+    session.expire_all()
+    assert session.get(TargetCompany, company).run_status == "done"
+
+
 def test_execute_claimed_run_records_outcomes(session, company, fake_web, fake_llm):
-    assert main.claim_run(company)
-    assert main.execute_claimed_run(company)["status"] == "done"
-    assert main.claim_run(company)
-    assert main.execute_claimed_run(company)["status"] == "skipped"
+    assert main.execute_claimed_run(company, main.claim_run(company))["status"] == "done"
+    assert main.execute_claimed_run(company, main.claim_run(company))["status"] == "skipped"
     fake_llm.fail_summary = True
     fake_web.pages[NEWS] = "something new — https://news.example/9"
-    assert main.claim_run(company)
-    assert main.execute_claimed_run(company)["status"] == "failed"
+    assert main.execute_claimed_run(company, main.claim_run(company))["status"] == "failed"
     session.expire_all()
     row = session.get(TargetCompany, company)
     assert row.run_status == "failed" and row.run_finished_at is not None

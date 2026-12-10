@@ -12,6 +12,7 @@ Guard rails, since this is extraction from scraped page text:
   taken from the LLM.
 """
 
+import re
 from dataclasses import dataclass
 
 from backend.llm import complete_json
@@ -52,16 +53,41 @@ class PricePlan:
     unit: str | None
 
 
+def _number_from_text(text: str) -> float | None:
+    """A price written as text, in US ("1,234.56") or European ("1.234,56", "1 234,56") style.
+    Anything that isn't just a number (plus a currency symbol) is None, never guessed."""
+    text = re.sub(r"[\s  $€£¥₹]", "", text)
+    if not re.fullmatch(r"\d[\d.,]*", text):
+        return None
+    if "." in text and "," in text:
+        decimal = "." if text.rfind(".") > text.rfind(",") else ","  # the last separator is the decimal
+        thousands = "," if decimal == "." else "."
+        text = text.replace(thousands, "").replace(decimal, ".")
+    elif "," in text or "." in text:
+        sep = "," if "," in text else "."
+        groups = text.split(sep)
+        # One separator followed by exactly 3 digits ("1,234", "1.234") or several separators
+        # ("1.200.000") mean thousands; otherwise it's the decimal point ("24,99", "24.99").
+        if len(groups) > 2 or len(groups[1]) == 3:
+            text = text.replace(sep, "")
+        else:
+            text = text.replace(sep, ".")
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
 def _price(value: object) -> float | None:
     if isinstance(value, bool):
         return None
     if isinstance(value, str):
-        value = value.replace(",", "").strip()
-    try:
-        number = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
+        number = _number_from_text(value.strip())
+    elif isinstance(value, int | float):
+        number = float(value)
+    else:
         return None
-    return number if number >= 0 else None
+    return number if number is not None and number >= 0 else None
 
 
 def _monthly(price: float | None, period: str | None) -> float | None:

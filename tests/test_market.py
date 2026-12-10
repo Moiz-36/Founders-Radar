@@ -268,6 +268,32 @@ def test_extract_price_plans_normalizes_and_never_guesses(monkeypatch):
         None, None, None, None)
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        # find.md #10: European formats used to lose a factor of ~1000 ("1.234,56" -> 1.23456).
+        ("1.234,56", 1234.56),
+        ("1 234,56", 1234.56),
+        ("1 234,56", 1234.56),   # non-breaking space as thousands separator
+        ("24,99", 24.99),
+        ("1.234", 1234),             # a lone dot with exactly 3 digits after it: thousands
+        ("1,234", 1234),
+        ("1,234.56", 1234.56),
+        ("24.99", 24.99),
+        ("1.200.000", 1200000),
+        ("€ 49,00", 49),
+        ("$1,200/mo", None),         # not just a number: left as "not listed", never guessed
+        (24, 24),
+        (0, 0),
+        ("-5", None),
+        (True, None),
+        ("custom", None),
+    ],
+)
+def test_price_parsing_understands_european_and_us_formats(raw, expected):
+    assert pricing._price(raw) == expected
+
+
 def test_price_refresh_extracts_only_when_the_page_changed(session, company, monkeypatch):
     private = competitor(session, "Private Co")
     source = Source(competitor_id=private.id, source_type="pricing", url="https://p.co/pricing")
@@ -423,3 +449,29 @@ def test_price_plans_rls(db_conn, make_user):
         assert count() == 0
     db_conn.execute("DELETE FROM competitors WHERE id = %s", (competitor_id,))
     assert count() == 0  # cascades
+
+
+def test_price_endpoint_fails_fast_instead_of_outliving_the_frontend(session, company, monkeypatch):
+    # The real extraction path, with Groq rate-limited for longer than the route can wait.
+    import httpx
+    from openai import RateLimitError
+
+    from backend import llm
+
+    private = competitor(session, "Private Co")
+    source = Source(competitor_id=private.id, source_type="pricing", url="https://p.co/pricing")
+    session.add(source)
+    session.flush()
+    session.add(Snapshot(source_id=source.id, content="pro $10/month", content_hash="h1"))
+    session.commit()
+    sleeps = []
+    monkeypatch.setattr(llm.time, "sleep", sleeps.append)
+
+    def limited(system_prompt, user_message, max_tokens):
+        response = httpx.Response(429, request=httpx.Request("POST", "https://api.groq.com"))
+        raise RateLimitError("try again in 50s", response=response, body=None)
+
+    monkeypatch.setattr(llm, "_complete_json_once", limited)
+    assert client.post(f"/market/competitors/{private.id}/prices").status_code == 502
+    assert client.post(f"/market/competitors/{private.id}/funding").status_code == 502
+    assert sleeps == []

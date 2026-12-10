@@ -9,6 +9,7 @@ import {
   CompetitorDraft,
   SourceDraft,
   discoverSourcesFor,
+  newCompetitorDraft,
   resetDraft,
   runDiscovery,
   updateCompetitorAt,
@@ -36,7 +37,7 @@ const selfCardClass =
   "rounded-lg border border-[#b8e6e8] bg-[#e0f5f6] p-5 shadow-[0_1px_2px_0_rgba(60,64,67,0.08)] dark:border-[#154548] dark:bg-[#0d2a2c]";
 
 function emptyCompetitor(): CompetitorDraft {
-  return { name: "", website: "", sources: [{ source_type: "pricing", url: "" }] };
+  return newCompetitorDraft({ sources: [{ source_type: "pricing", url: "" }] });
 }
 
 export default function NewCompanyPage() {
@@ -287,7 +288,7 @@ export default function NewCompanyPage() {
           )}
 
           {competitors.map((competitor, ci) => (
-            <div key={ci} className={competitor.isSelf ? selfCardClass : cardClass}>
+            <div key={competitor.id} className={competitor.isSelf ? selfCardClass : cardClass}>
               <div className="flex items-baseline justify-between">
                 <label className={labelClass}>{competitor.isSelf ? "Your company" : "Competitor name"}</label>
                 {competitor.isSelf ? (
@@ -331,7 +332,7 @@ export default function NewCompanyPage() {
                 {competitor.name.trim() && competitor.sourcesStatus !== "searching" && (
                   <button
                     type="button"
-                    onClick={() => discoverSourcesFor(competitor.name, competitor.website)}
+                    onClick={() => discoverSourcesFor(competitor.id)}
                     className="inline-flex items-center gap-1 text-xs font-medium text-brand hover:text-brand-hover dark:text-[#8ab4f8]"
                   >
                     <RefreshCw size={12} />

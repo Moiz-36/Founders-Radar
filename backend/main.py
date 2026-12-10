@@ -48,6 +48,7 @@ from backend.db.session import SessionLocal, engine
 from backend.detection.change_detector import detect_change, embed
 from backend.discovery import find_competitors, find_sources
 from backend.market.funding import find_funding
+from backend.llm import wait_budget
 from backend.market.pricing import extract_price_plans
 from backend.market.stocks import fetch_price_history
 from backend.report.assembler import assemble_report
@@ -92,9 +93,11 @@ app = FastAPI(title="Founder's Radar Pipeline", lifespan=_lifespan)
 # writes. Unset (the local-dev default), the check is a no-op.
 PIPELINE_SHARED_SECRET = os.environ.get("PIPELINE_SHARED_SECRET")
 
-# A run marked "running" for longer than this is assumed dead (its instance was shut down
-# mid-run) and may be claimed again.
-RUN_STALE_AFTER = timedelta(minutes=45)
+# A running run writes run_heartbeat_at this often. One with no heartbeat for RUN_STALE_AFTER is
+# assumed dead (its instance was shut down mid-run) and may be claimed again; a slow run that
+# is still alive keeps beating and is never claimed twice (find.md #16/#17).
+RUN_HEARTBEAT_INTERVAL_SECONDS = 60.0
+RUN_STALE_AFTER = timedelta(minutes=5)
 # The scheduled pass stops *starting* new companies after this long, so it finishes inside
 # the Cloud Run request timeout (3600s — see infra/scheduler_config.yaml). Companies it
 # didn't reach stay due and go first tomorrow (most overdue first).
@@ -159,11 +162,13 @@ def health() -> dict:
 # --- Running the pipeline ------------------------------------------------------------------
 
 
-def claim_run(company_id: uuid.UUID) -> bool:
-    """Atomically marks a company as running. False if it doesn't exist or a run is already
-    in progress — prevents a double-click (or the scheduler overlapping a manual run) from
-    processing the same sources twice and creating duplicate signals."""
+def claim_run(company_id: uuid.UUID) -> uuid.UUID | None:
+    """Atomically marks a company as running and returns the new run's id, or None if the
+    company doesn't exist or a live run is already in progress. Prevents a double-click (or the
+    scheduler overlapping a manual run) from processing the same sources twice and creating
+    duplicate signals. Pass the id to execute_claimed_run."""
     now = datetime.now(timezone.utc)
+    run_id = uuid.uuid4()
     with SessionLocal() as session:
         claimed = session.execute(
             update(TargetCompany)
@@ -172,37 +177,61 @@ def claim_run(company_id: uuid.UUID) -> bool:
                 or_(
                     TargetCompany.run_status.is_(None),
                     TargetCompany.run_status != "running",
-                    TargetCompany.run_started_at < now - RUN_STALE_AFTER,
+                    func.coalesce(TargetCompany.run_heartbeat_at, TargetCompany.run_started_at)
+                    < now - RUN_STALE_AFTER,
                 ),
             )
-            .values(run_status="running", run_started_at=now, run_finished_at=None)
+            .values(run_status="running", run_started_at=now, run_heartbeat_at=now,
+                    run_finished_at=None, run_id=run_id)
             .returning(TargetCompany.id)
         ).first()
         session.commit()
-    return claimed is not None
+    return run_id if claimed is not None else None
 
 
-def _finish_run(company_id: uuid.UUID, status: str) -> None:
+def _finish_run(company_id: uuid.UUID, run_id: uuid.UUID, status: str) -> None:
+    """Records a run's outcome, unless a newer run has since taken the company over."""
     with SessionLocal() as session:
         session.execute(
             update(TargetCompany)
-            .where(TargetCompany.id == company_id)
+            .where(TargetCompany.id == company_id, TargetCompany.run_id == run_id)
             .values(run_status=status, run_finished_at=datetime.now(timezone.utc))
         )
         session.commit()
 
 
-def execute_claimed_run(company_id: uuid.UUID) -> dict:
+def _beat(company_id: uuid.UUID, run_id: uuid.UUID, stop: threading.Event) -> None:
+    while not stop.wait(RUN_HEARTBEAT_INTERVAL_SECONDS):
+        try:
+            with SessionLocal() as session:
+                session.execute(
+                    update(TargetCompany)
+                    .where(TargetCompany.id == company_id, TargetCompany.run_id == run_id)
+                    .values(run_heartbeat_at=datetime.now(timezone.utc))
+                )
+                session.commit()
+        except Exception:
+            logger.exception("Could not write the run heartbeat for %s", company_id)
+
+
+def execute_claimed_run(company_id: uuid.UUID, run_id: uuid.UUID) -> dict:
     """Runs the pipeline for a company already claimed via claim_run(), and records the
-    outcome (done / skipped / failed) where the frontend polls for it."""
+    outcome (done / skipped / failed) where the frontend polls for it. Writes a heartbeat
+    while the pipeline runs."""
+    stop = threading.Event()
+    heartbeat = threading.Thread(target=_beat, args=(company_id, run_id, stop), daemon=True)
+    heartbeat.start()
     try:
         report = run_pipeline_for_target(company_id)
     except Exception:
         logger.exception("Pipeline run failed for target company %s", company_id)
-        _finish_run(company_id, "failed")
+        stop.set()
+        _finish_run(company_id, run_id, "failed")
         return {"target_company_id": str(company_id), "status": "failed"}
+    finally:
+        stop.set()
     status = "skipped" if report is None else "done"
-    _finish_run(company_id, status)
+    _finish_run(company_id, run_id, status)
     # After the run is marked finished, so the founder sees their report without waiting on
     # this; the Market section fills in a minute later.
     try:
@@ -233,9 +262,10 @@ def trigger_run(target_company_id: str) -> dict:
     with SessionLocal() as session:
         if session.get(TargetCompany, company_id) is None:
             raise HTTPException(status_code=404, detail="Company not found")
-    if not claim_run(company_id):
+    run_id = claim_run(company_id)
+    if run_id is None:
         raise HTTPException(status_code=409, detail="A run is already in progress for this company")
-    threading.Thread(target=execute_claimed_run, args=(company_id,), daemon=True).start()
+    threading.Thread(target=execute_claimed_run, args=(company_id, run_id), daemon=True).start()
     return {"status": "running"}
 
 
@@ -288,10 +318,11 @@ def run_pipeline_for_all_active_companies() -> list[dict]:
             logger.warning("Time budget reached; %d due companies deferred to the next pass",
                            len(due_ids) - len(results))
             break
-        if not claim_run(company_id):
+        run_id = claim_run(company_id)
+        if run_id is None:
             results.append({"target_company_id": str(company_id), "status": "already_running"})
             continue
-        results.append(execute_claimed_run(company_id))
+        results.append(execute_claimed_run(company_id, run_id))
     return results
 
 
@@ -527,7 +558,8 @@ def refresh_competitor_funding(competitor_id: str) -> dict:
         if competitor is None:
             raise HTTPException(status_code=404, detail="Competitor not found")
         try:
-            round_count = _refresh_funding(session, competitor)
+            with wait_budget(INTERACTIVE_LLM_WAIT_SECONDS):
+                round_count = _refresh_funding(session, competitor)
         except Exception:
             logger.exception("Funding lookup failed for %s", competitor.name)
             raise HTTPException(status_code=502, detail="Funding lookup failed — try again later") from None
@@ -557,6 +589,11 @@ def _refresh_funding(session, competitor: Competitor) -> int:
     return session.execute(
         select(func.count()).select_from(FundingRoundRow).where(FundingRoundRow.competitor_id == competitor.id)
     ).scalar_one()
+
+
+# The frontend's price/funding routes give up after 60s (maxDuration); rate-limit waiting is
+# kept well inside that, leaving time for the search and the AI call themselves.
+INTERACTIVE_LLM_WAIT_SECONDS = 30.0
 
 
 def _lock_competitor_market_rows(session, competitor_id: uuid.UUID) -> None:
@@ -597,7 +634,8 @@ def refresh_competitor_prices(competitor_id: str) -> dict:
         if competitor is None:
             raise HTTPException(status_code=404, detail="Competitor not found")
         try:
-            plan_count = _refresh_prices(session, competitor)
+            with wait_budget(INTERACTIVE_LLM_WAIT_SECONDS):
+                plan_count = _refresh_prices(session, competitor)
         except Exception:
             logger.exception("Price extraction failed for %s", competitor.name)
             raise HTTPException(status_code=502, detail="Price extraction failed — try again later") from None
