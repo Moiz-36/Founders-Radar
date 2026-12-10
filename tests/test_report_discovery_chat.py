@@ -169,7 +169,7 @@ def test_company_prompt_and_history_trimming():
 
 def test_stream_answer_sends_trimmed_history(monkeypatch):
     captured = {}
-    monkeypatch.setattr(qa, "stream_text", lambda messages, max_tokens: captured.update(m=messages) or iter(["a", "b"]))
+    monkeypatch.setattr(qa, "stream_text", lambda messages, max_tokens, **kw: captured.update(m=messages) or iter(["a", "b"]))
     history = [qa.ChatMessage("user", "old")] * 10
     assert "".join(qa.stream_answer("SYS", history, "Q?")) == "ab"
     assert captured["m"][0] == {"role": "system", "content": "SYS"}

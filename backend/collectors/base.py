@@ -18,6 +18,8 @@ from backend.browser import chromium
 USER_AGENT = "FoundersRadarBot/0.1 (+https://github.com/; contact: founders-radar)"
 REQUEST_TIMEOUT = 15
 PLAYWRIGHT_TIMEOUT_MS = 30_000
+# After the DOM loads, how long to let scripts settle before reading the page anyway.
+SETTLE_WAIT_MS = 5_000
 MIN_DELAY_SECONDS = 2.0
 # robots.txt is cached per host, but the API service is long-running — re-fetch after a day
 # so a site that changes its rules is eventually respected.
@@ -108,7 +110,14 @@ def render_with_playwright(url: str, timeout_ms: int = PLAYWRIGHT_TIMEOUT_MS) ->
     with chromium() as browser:
         page = browser.new_page(user_agent=USER_AGENT)
         page.route("**/*", block_non_public_requests)
-        page.goto(url, timeout=timeout_ms, wait_until="networkidle")
+        # Wait for the DOM, then give scripts a short, bounded chance to fill the page. Waiting
+        # for "networkidle" alone timed out on pages that never go quiet (chat widgets,
+        # analytics polling), failing the source even though its content had loaded (#22).
+        page.goto(url, timeout=timeout_ms, wait_until="domcontentloaded")
+        try:
+            page.wait_for_load_state("networkidle", timeout=SETTLE_WAIT_MS)
+        except Exception:  # noqa: BLE001, S110 - a busy page is fine; read what has loaded
+            pass
         return page.content()
 
 

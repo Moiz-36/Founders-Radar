@@ -117,15 +117,28 @@ def _complete_json_once(system_prompt: str, user_message: str, max_tokens: int) 
     return json.loads(content)
 
 
-def stream_text(messages: list[dict], max_tokens: int) -> Iterator[str]:
-    """Streams a plain-text completion as token deltas."""
-    stream = get_client().chat.completions.create(
-        model=MODEL,
-        max_tokens=max_tokens,
-        extra_body={"reasoning_effort": "low"},
-        messages=messages,
-        stream=True,
-    )
+def stream_text(messages: list[dict], max_tokens: int, max_wait_seconds: float = 0) -> Iterator[str]:
+    """Streams a plain-text completion as token deltas. A rate limit on starting the stream
+    is waited out if the waits fit in max_wait_seconds in total; otherwise RateLimitError is
+    raised before anything is yielded (find.md #18)."""
+    budget = max_wait_seconds
+    for attempt in range(RATE_LIMIT_RETRIES + 1):
+        try:
+            stream = get_client().chat.completions.create(
+                model=MODEL,
+                max_tokens=max_tokens,
+                extra_body={"reasoning_effort": "low"},
+                messages=messages,
+                stream=True,
+            )
+            break
+        except RateLimitError as error:
+            wait = _rate_limit_wait(error)
+            if attempt == RATE_LIMIT_RETRIES or wait > budget:
+                raise
+            budget -= wait
+            logger.warning("Groq rate limit hit while starting a chat answer; retrying in %.0fs", wait)
+            time.sleep(wait)
     for chunk in stream:
         if not chunk.choices:
             continue

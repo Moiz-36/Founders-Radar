@@ -177,7 +177,7 @@ def fake_chat(monkeypatch):
 
     prompts = []
 
-    def stream(messages, max_tokens):
+    def stream(messages, max_tokens, **kwargs):
         prompts.append(messages)
         yield "Answer "
         yield "text."
@@ -247,7 +247,7 @@ def test_chat_rate_limit_is_per_user(session, report_id, company, fake_chat, mak
 def test_chat_llm_failure_gives_a_message_and_saves_nothing(session, report_id, monkeypatch, asker):
     from backend.chat import qa
 
-    def broken(messages, max_tokens):
+    def broken(messages, max_tokens, **kwargs):
         raise RuntimeError("groq down")
         yield  # pragma: no cover
 
@@ -256,6 +256,23 @@ def test_chat_llm_failure_gives_a_message_and_saves_nothing(session, report_id, 
     assert "something went wrong" in response.text
     roles = session.execute(select(ChatMessage.role)).scalars().all()
     assert roles == ["user"]
+
+
+def test_chat_says_the_ai_is_busy_when_rate_limited(session, report_id, monkeypatch, asker):
+    # find.md #18: a rate limit looked like a crash ("something went wrong").
+    import httpx
+    from openai import RateLimitError
+
+    from backend.chat import qa
+
+    def limited(messages, max_tokens, **kwargs):
+        response = httpx.Response(429, request=httpx.Request("POST", "https://api.groq.com"))
+        raise RateLimitError("try again in 40s", response=response, body=None)
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(qa, "stream_text", limited)
+    response = ask("report", report_id, "hi", asker)
+    assert "busy" in response.text and "try again in a minute" in response.text
 
 
 def test_company_chat_uses_semantic_search(session, company, report_id, fake_chat, asker):

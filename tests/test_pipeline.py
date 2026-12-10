@@ -222,7 +222,6 @@ def test_heartbeat_is_written_while_a_run_is_going(session, company, monkeypatch
         time.sleep(0.4)
         with main.SessionLocal() as s:
             seen["heartbeat"] = s.get(TargetCompany, company_id).run_heartbeat_at
-        return None
 
     monkeypatch.setattr(main, "run_pipeline_for_target", slow_run)
     main.execute_claimed_run(company, run_id)

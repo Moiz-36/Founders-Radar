@@ -286,3 +286,44 @@ def test_registry_covers_schema_source_types():
     }
     for source_type, cls in COLLECTOR_BY_SOURCE_TYPE.items():
         assert cls.source_type == source_type
+
+
+class _NeverQuietPage:
+    """A page with a chat widget or analytics that keeps the network busy forever: waiting
+    for "networkidle" times out, but the content is there once the DOM has loaded."""
+
+    def __init__(self):
+        self.waits = []
+
+    def route(self, pattern, handler):
+        pass
+
+    def goto(self, url, wait_until=None, timeout=None):
+        self.waits.append(("goto", wait_until))
+        if wait_until == "networkidle":
+            raise TimeoutError("network never went idle")
+
+    def wait_for_load_state(self, state, timeout=None):
+        self.waits.append(("wait", state, timeout))
+        raise TimeoutError("network never went idle")
+
+    def content(self):
+        return "<html><body>Pro $49/month</body></html>"
+
+
+def test_rendering_a_page_that_never_goes_quiet_still_returns_it(monkeypatch):
+    # find.md #22: waiting for "networkidle" timed out on pages that poll forever, so their
+    # source failed every run even though the content had loaded.
+    from contextlib import contextmanager
+
+    page = _NeverQuietPage()
+
+    @contextmanager
+    def fake_chromium():
+        yield type("Browser", (), {"new_page": lambda self, **kw: page})()
+
+    monkeypatch.setattr(base, "chromium", fake_chromium)
+    assert "Pro $49/month" in base.render_with_playwright("https://rival.example/pricing")
+    assert page.waits[0] == ("goto", "domcontentloaded")
+    assert page.waits[1][:2] == ("wait", "networkidle")
+    assert page.waits[1][2] <= base.SETTLE_WAIT_MS  # a short, bounded settle wait

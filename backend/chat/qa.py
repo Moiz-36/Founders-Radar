@@ -23,6 +23,9 @@ MAX_SIGNALS_BLOCK_CHARS = 12_000
 # Brevity comes from STYLE_INSTRUCTIONS, not this cap: the model's hidden reasoning tokens count
 # against max_tokens too, and the old 400 could cut an answer off mid-sentence.
 MAX_ANSWER_TOKENS = 1024
+# The frontend's chat route gives up after 60s; a short rate-limit wait still leaves time to
+# stream the answer, a long one gets a "busy, try again" message instead.
+CHAT_MAX_WAIT_SECONDS = 20.0
 HISTORY_TURNS_KEPT = 3  # only the last N user+assistant pairs are sent — bounds token growth as a chat gets long
 
 # Applies to both scopes: short, plain-English answers by default. A founder can still ask for
@@ -209,4 +212,4 @@ def stream_answer(system_prompt: str, history: list[ChatMessage], question: str)
     messages.extend({"role": m.role, "content": m.content} for m in _trim_history(history))
     messages.append({"role": "user", "content": question})
 
-    yield from stream_text(messages, max_tokens=MAX_ANSWER_TOKENS)
+    yield from stream_text(messages, max_tokens=MAX_ANSWER_TOKENS, max_wait_seconds=CHAT_MAX_WAIT_SECONDS)

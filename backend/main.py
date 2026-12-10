@@ -17,10 +17,15 @@ from datetime import date, datetime, timedelta, timezone
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from openai import RateLimitError
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, or_, select, text, update
 
-from backend.analysis.analyst import analyze_change, retrieve_related_context, summarize_baseline
+from backend.analysis.analyst import (
+    analyze_change,
+    retrieve_related_context,
+    summarize_baseline,
+)
 from backend.analysis.validator import validate_signal
 from backend.chat.qa import (
     ChatMessage,
@@ -47,8 +52,8 @@ from backend.db.schema_check import expected_schema, schema_problems
 from backend.db.session import SessionLocal, engine
 from backend.detection.change_detector import detect_change, embed
 from backend.discovery import find_competitors, find_sources
-from backend.market.funding import find_funding
 from backend.llm import wait_budget
+from backend.market.funding import find_funding
 from backend.market.pricing import extract_price_plans
 from backend.market.stocks import fetch_price_history
 from backend.report.assembler import assemble_report
@@ -827,6 +832,10 @@ def _stream_chat_answer(
             for delta in stream_answer(system_prompt, history, question):
                 chunks.append(delta)
                 yield delta
+        except RateLimitError:
+            logger.warning("Chat answer rate-limited (%s %s)", scope, subject_id)
+            if not chunks:
+                yield "The AI is busy right now (too many questions at once). Please try again in a minute."
         except Exception:
             logger.exception("Chat generation failed (%s %s)", scope, subject_id)
             if not chunks:
