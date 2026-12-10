@@ -1,8 +1,12 @@
 """The FastAPI app over HTTP (in-process), plus the scheduled service's entrypoint."""
 
+import sys
+import threading
 import time
+import types
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -39,6 +43,39 @@ def test_health_and_shared_secret(monkeypatch):
     assert client.post(f"/run/{MISSING}", headers={"x-pipeline-secret": "wrong"}).status_code == 401
     assert client.post(f"/run/{MISSING}", headers={"x-pipeline-secret": "s3cret"}).status_code == 404
     assert client.get("/health").status_code == 200  # health stays open for Cloud Run probes
+
+
+@pytest.mark.parametrize("unset", [["TAVILY_API_KEY"], ["GROQ_API_KEY"], ["GROQ_API_KEY", "TAVILY_API_KEY"]])
+def test_health_names_missing_settings(monkeypatch, unset):
+    # Without these keys search/AI features can't work, but /health used to say "ok" anyway.
+    # It stays 200 (Cloud Run probes must keep passing) and names what's missing.
+    for name in unset:
+        monkeypatch.delenv(name)
+    response = client.get("/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "missing_settings": unset}
+
+
+def test_startup_warns_about_missing_settings(monkeypatch, caplog):
+    # Shown in the terminal as soon as the backend starts, before anyone clicks a button.
+    monkeypatch.delenv("TAVILY_API_KEY")
+    with caplog.at_level("WARNING", logger="founders_radar.pipeline"), TestClient(main.app):
+        pass
+    assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == [
+        "Missing settings in .env: TAVILY_API_KEY. Features that need them will fail until they are set."
+    ]
+
+
+def test_startup_is_quiet_when_configured(caplog):
+    with caplog.at_level("WARNING", logger="founders_radar.pipeline"), TestClient(main.app):
+        pass
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+
+def test_health_treats_blank_setting_as_missing(monkeypatch):
+    # `TAVILY_API_KEY=` (left empty, as in .env.example) is as useless as not set at all.
+    monkeypatch.setenv("TAVILY_API_KEY", "  ")
+    assert client.get("/health").json() == {"status": "ok", "missing_settings": ["TAVILY_API_KEY"]}
 
 
 @pytest.mark.parametrize("bad_id", ["not-a-uuid", "1", "'; DROP TABLE reports; --", MISSING])
@@ -86,6 +123,28 @@ def test_discover_endpoints_return_candidates(monkeypatch):
     assert client.post("/discover/sources", json={"competitor_name": "Rival"}).json() == {
         "sources": [{"source_type": "news", "url": "Rival"}]}
     assert client.post("/discover/sources", json={"competitor_name": " "}).status_code == 422
+
+
+def test_search_features_say_when_search_is_not_configured(monkeypatch):
+    # Without a search key these used to crash with a KeyError (500, "Discovery failed"), and
+    # competitor discovery made a paid Groq call first. Now: a clear 503, before any work.
+    monkeypatch.delenv("TAVILY_API_KEY")
+
+    def must_not_run(*args):
+        raise AssertionError("discovery should not start without a search key")
+
+    monkeypatch.setattr(main, "find_competitors", must_not_run)
+    monkeypatch.setattr(main, "find_sources", must_not_run)
+    monkeypatch.setattr(main, "find_funding", must_not_run)
+
+    for path, body in [
+        ("/discover/competitors", {"company_name": "Acme"}),
+        ("/discover/sources", {"competitor_name": "Rival"}),
+        (f"/market/competitors/{MISSING}/funding", None),
+    ]:
+        response = client.post(path, json=body)
+        assert response.status_code == 503, path
+        assert response.json() == {"detail": "Web search is not configured (TAVILY_API_KEY is missing)"}
 
 
 @pytest.fixture
@@ -181,6 +240,84 @@ def test_real_pdf_render(session, report_id):
             pytest.skip("Playwright Chromium not installed")
         raise
     assert pdf.startswith(b"%PDF") and len(pdf) > 1000
+
+
+class CountingPlaywright:
+    """Stands in for playwright.sync_api (real Chromium is ~1 GB; two at once is what ran the
+    2Gi Cloud Run instance out of memory). Counts browsers open at the same moment."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.open_now = 0
+        self.most_open = 0
+        outer = self
+
+        class Page:
+            def goto(self, url, **kwargs):
+                time.sleep(0.3)  # long enough for the other thread to try launching too
+
+            def content(self):
+                return "<html><body>pricing</body></html>"
+
+            def pdf(self, path, **kwargs):
+                Path(path).write_bytes(b"%PDF-1.4 fake")
+
+        class Browser:
+            def new_page(self, **kwargs):
+                return Page()
+
+            def close(self):
+                with outer.lock:
+                    outer.open_now -= 1
+
+        class Chromium:
+            def launch(self, **kwargs):
+                with outer.lock:
+                    outer.open_now += 1
+                    outer.most_open = max(outer.most_open, outer.open_now)
+                return Browser()
+
+        class Context:
+            chromium = Chromium()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        self.module = types.SimpleNamespace(sync_playwright=lambda: Context())
+
+
+def test_only_one_chromium_runs_at_a_time(session, report_id, monkeypatch):
+    # find.md #4: a run rendering a page while someone downloads a PDF (or two runs at once)
+    # launched two Chromiums in one instance.
+    from backend.collectors.base import render_with_playwright
+    from backend.report.pdf_renderer import render_report_pdf
+
+    fake = CountingPlaywright()
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", fake.module)
+    report = session.get(Report, report_id)
+    errors = []
+
+    def guarded(fn):
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001 - asserted on below
+            errors.append(e)
+
+    threads = [
+        threading.Thread(target=guarded, args=(lambda: render_with_playwright("https://rival.example/pricing"),)),
+        threading.Thread(target=guarded, args=(lambda: render_with_playwright("https://other.example/pricing"),)),
+        threading.Thread(target=guarded, args=(lambda: render_report_pdf(session, report),)),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    assert errors == []
+    assert fake.most_open == 1
+    assert fake.open_now == 0  # every browser was closed
 
 
 # --- Scheduled service entrypoint ----------------------------------------------------------

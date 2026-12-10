@@ -28,6 +28,11 @@ export async function POST(request: NextRequest) {
       headers: pipelineHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(body),
     });
+    if (response.status === 503) {
+      // The pipeline is missing a setting (e.g. no search key): show its exact reason.
+      const detail = (await response.json().catch(() => ({}))).detail;
+      return NextResponse.json({ error: detail ?? "Discovery is not available right now" }, { status: 503 });
+    }
     if (!response.ok) {
       return NextResponse.json({ error: "Discovery failed" }, { status: 502 });
     }

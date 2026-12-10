@@ -17,6 +17,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.browser import chromium
 from backend.db.models import Report, Signal
 from backend.report.assembler import build_signal_cards
 from backend.report.charts import render_report_charts
@@ -60,15 +61,9 @@ def render_report_pdf(session: Session, report: Report) -> bytes:
         html_path.write_text(render_report_html(report, cards, chart_uris), encoding="utf-8")
         pdf_path = work_dir / "report.pdf"
 
-        from playwright.sync_api import sync_playwright
-
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch()
-            try:
-                page = browser.new_page()
-                page.goto(html_path.resolve().as_uri(), wait_until="networkidle")
-                page.pdf(path=str(pdf_path), format="A4", print_background=True)
-            finally:
-                browser.close()
+        with chromium() as browser:  # one browser at a time: see backend/browser.py
+            page = browser.new_page()
+            page.goto(html_path.resolve().as_uri(), wait_until="networkidle")
+            page.pdf(path=str(pdf_path), format="A4", print_background=True)
 
         return pdf_path.read_bytes()

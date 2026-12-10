@@ -11,12 +11,13 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import delete, func, or_, select, text, update
 
 from backend.analysis.analyst import analyze_change, retrieve_related_context, summarize_baseline
 from backend.analysis.validator import validate_signal
@@ -41,7 +42,8 @@ from backend.db.models import (
     Source,
     TargetCompany,
 )
-from backend.db.session import SessionLocal
+from backend.db.schema_check import expected_schema, schema_problems
+from backend.db.session import SessionLocal, engine
 from backend.detection.change_detector import detect_change, embed
 from backend.discovery import find_competitors, find_sources
 from backend.market.funding import find_funding
@@ -54,7 +56,33 @@ from backend.scoring.scorer import score_signal
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("founders_radar.pipeline")
 
-app = FastAPI(title="Founder's Radar Pipeline")
+# Filled in at startup (see _lifespan): tables/columns the code uses that the live database
+# lacks, i.e. infra/sql/schema.sql wasn't applied before this code was deployed.
+_schema_problems: list[str] = []
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    global _schema_problems
+    missing = missing_settings()
+    if missing:
+        logger.warning(
+            "Missing settings in .env: %s. Features that need them will fail until they are set.",
+            ", ".join(missing),
+        )
+    try:
+        _schema_problems = schema_problems(engine, expected_schema())
+    except Exception as e:  # noqa: BLE001 - a failed check must not stop the service starting
+        _schema_problems = [f"could not check the database schema: {type(e).__name__}"]
+    if _schema_problems:
+        logger.warning(
+            "Database is behind the code (apply infra/sql/schema.sql in Supabase): %s",
+            "; ".join(_schema_problems),
+        )
+    yield
+
+
+app = FastAPI(title="Founder's Radar Pipeline", lifespan=_lifespan)
 
 # The routes below have no per-user auth of their own: the frontend's app/api/* routes check
 # the caller's session and ownership (via RLS-scoped Supabase queries) before calling here.
@@ -94,9 +122,31 @@ def _parse_uuid(value: str, what: str) -> uuid.UUID:
         raise HTTPException(status_code=404, detail=f"{what} not found") from None
 
 
+# Keys the service starts without but needs for its main features: Groq for every AI step,
+# Tavily for competitor/source search and funding lookups. Reported by /health (which stays
+# 200, so Cloud Run probes pass) instead of surfacing later as an opaque KeyError.
+FEATURE_SETTINGS = ("GROQ_API_KEY", "TAVILY_API_KEY")
+
+
+def missing_settings() -> list[str]:
+    return [name for name in FEATURE_SETTINGS if not os.environ.get(name, "").strip()]
+
+
+def _require_web_search() -> None:
+    """Fails fast, before any paid LLM call, when the search key is missing."""
+    if "TAVILY_API_KEY" in missing_settings():
+        raise HTTPException(status_code=503, detail="Web search is not configured (TAVILY_API_KEY is missing)")
+
+
 @app.get("/health")
 def health() -> dict:
-    return {"status": "ok"}
+    body: dict = {"status": "ok"}
+    missing = missing_settings()
+    if missing:
+        body["missing_settings"] = missing
+    if _schema_problems:
+        body["schema_problems"] = _schema_problems
+    return body
 
 
 # --- Running the pipeline ------------------------------------------------------------------
@@ -464,6 +514,7 @@ def refresh_competitor_funding(competitor_id: str) -> dict:
     rounds. One competitor per request keeps each call well inside the frontend's serverless
     time limit; the frontend refreshes a company's competitors one after another. If the
     lookup fails, the previously stored rounds are left untouched."""
+    _require_web_search()
     with SessionLocal() as session:
         competitor = session.get(Competitor, _parse_uuid(competitor_id, "Competitor"))
         if competitor is None:
@@ -481,6 +532,7 @@ def _refresh_funding(session, competitor: Competitor) -> int:
     fills in a stock ticker if it's publicly traded. Returns the number of rounds found.
     Raises without touching stored data if the lookup fails."""
     profile = find_funding(competitor.name, competitor.website)
+    _lock_competitor_market_rows(session, competitor.id)
     session.execute(delete(FundingRoundRow).where(FundingRoundRow.competitor_id == competitor.id))
     for r in profile.rounds:
         session.add(FundingRoundRow(
@@ -494,6 +546,15 @@ def _refresh_funding(session, competitor: Competitor) -> int:
     competitor.funding_checked_at = datetime.now(timezone.utc)
     session.commit()
     return len(profile.rounds)
+
+
+def _lock_competitor_market_rows(session, competitor_id: uuid.UUID) -> None:
+    """Serializes replacing one competitor's funding rounds / price plans. Two refreshes at
+    once (a click while the post-run refresh runs, or a double click) would otherwise both
+    delete the old rows and both insert, storing everything twice. A transaction-scoped
+    Postgres advisory lock: released by the caller's commit or rollback. Taken only after the
+    slow search/LLM step, so no lock is ever held while waiting on Groq."""
+    session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"market:{competitor_id}"})
 
 
 def lookup_missing_funding(company_id: uuid.UUID) -> None:
@@ -550,6 +611,14 @@ def _refresh_prices(session, competitor: Competitor) -> int:
         if stored_hash == snapshot.content_hash:
             continue  # page unchanged since the last extraction
         plans = extract_price_plans(competitor.name, snapshot.content)
+        _lock_competitor_market_rows(session, competitor.id)
+        # Another refresh may have stored this exact page version while we were extracting.
+        stored_hash = session.execute(
+            select(PricePlanRow.source_hash).where(PricePlanRow.source_id == source.id).limit(1)
+        ).scalar_one_or_none()
+        if stored_hash == snapshot.content_hash:
+            session.commit()  # releases the lock
+            continue
         session.execute(delete(PricePlanRow).where(PricePlanRow.source_id == source.id))
         for position, plan in enumerate(plans):
             session.add(PricePlanRow(
@@ -599,6 +668,7 @@ def discover_competitors(body: DiscoverCompetitorsRequest) -> dict:
     these for the user to review/edit/remove before anything is saved (docs/09-v2-plan.md)."""
     if not body.company_name.strip():
         raise HTTPException(status_code=422, detail="company_name must not be blank")
+    _require_web_search()
     candidates = find_competitors(body.company_name.strip(), body.website or None, body.description or None)
     return {"competitors": [c.__dict__ for c in candidates]}
 
@@ -608,6 +678,7 @@ def discover_sources(body: DiscoverSourcesRequest) -> dict:
     """Proposes candidate source URLs for one competitor — same review-before-save flow."""
     if not body.competitor_name.strip():
         raise HTTPException(status_code=422, detail="competitor_name must not be blank")
+    _require_web_search()
     candidates = find_sources(body.competitor_name.strip(), body.website or None)
     return {"sources": [c.__dict__ for c in candidates]}
 

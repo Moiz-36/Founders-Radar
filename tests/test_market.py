@@ -1,6 +1,7 @@
 """Market data: stock price parsing/caching, funding extraction guard rails, the two API
 endpoints, and funding_rounds RLS."""
 
+import threading
 import uuid
 from datetime import date, datetime, timezone
 
@@ -313,6 +314,63 @@ def test_price_refresh_failure_keeps_old_plans(session, company, monkeypatch):
     assert client.post(f"/market/competitors/{private.id}/prices").status_code == 502
     session.expire_all()
     assert session.execute(select(PricePlanRow.plan)).scalars().all() == ["Old"]
+
+
+def run_twice_at_once(target):
+    """Runs `target` in two threads at once; returns any exceptions they raised."""
+    errors = []
+
+    def run():
+        try:
+            target()
+        except Exception as e:  # noqa: BLE001 - collected and asserted on by the test
+            errors.append(e)
+
+    threads = [threading.Thread(target=run) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    return errors
+
+
+def test_concurrent_price_refreshes_store_one_set_of_plans(session, company, monkeypatch):
+    # find.md #2: a "refresh prices" click while the post-run refresh runs (or a double click)
+    # used to store every plan twice: both deleted the old rows, then both inserted.
+    private = competitor(session, "Private Co")
+    source = Source(competitor_id=private.id, source_type="pricing", url="https://p.co/pricing")
+    session.add(source)
+    session.flush()
+    session.add(Snapshot(source_id=source.id, content="pro $10/month", content_hash="h1"))
+    session.commit()
+    both_extracted = threading.Barrier(2, timeout=10)
+
+    def fake(name, text):
+        both_extracted.wait()  # neither writes until both have their result
+        return [pricing.PricePlan("Pro", 10, "USD", "month", 10, None),
+                pricing.PricePlan("Team", 30, "USD", "month", 30, "seat")]
+
+    monkeypatch.setattr(main, "extract_price_plans", fake)
+    assert run_twice_at_once(lambda: main.refresh_competitor_prices(str(private.id))) == []
+    session.expire_all()
+    assert sorted(session.execute(select(PricePlanRow.plan)).scalars().all()) == ["Pro", "Team"]
+
+
+def test_concurrent_funding_refreshes_store_one_set_of_rounds(session, company, monkeypatch):
+    # find.md #3: same race for funding rounds.
+    private = competitor(session, "Private Co")
+    both_looked_up = threading.Barrier(2, timeout=10)
+
+    def fake(name, website):
+        both_looked_up.wait()
+        return funding.FundingProfile(None, [
+            funding.FundingRound("Seed", date(2022, 1, 1), 1e6, None, None, "https://x/1"),
+            funding.FundingRound("Series A", date(2023, 1, 1), 5e6, None, None, "https://x/2")])
+
+    monkeypatch.setattr(main, "find_funding", fake)
+    assert run_twice_at_once(lambda: main.refresh_competitor_funding(str(private.id))) == []
+    session.expire_all()
+    assert sorted(session.execute(select(FundingRoundRow.round)).scalars().all()) == ["Seed", "Series A"]
 
 
 def test_price_plans_rls(db_conn, make_user):

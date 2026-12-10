@@ -11,6 +11,8 @@ from urllib.robotparser import RobotFileParser
 import requests
 from bs4 import BeautifulSoup
 
+from backend.browser import chromium
+
 USER_AGENT = "FoundersRadarBot/0.1 (+https://github.com/; contact: founders-radar)"
 REQUEST_TIMEOUT = 15
 PLAYWRIGHT_TIMEOUT_MS = 30_000
@@ -67,18 +69,11 @@ def html_to_text(html: str) -> str:
 
 
 def render_with_playwright(url: str, timeout_ms: int = PLAYWRIGHT_TIMEOUT_MS) -> str:
-    """Fully rendered HTML of a JS-heavy page. Imported lazily: Playwright is heavy and only
-    the JS-rendering collectors and PDF rendering need it."""
-    from playwright.sync_api import sync_playwright
-
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
-        try:
-            page = browser.new_page(user_agent=USER_AGENT)
-            page.goto(url, timeout=timeout_ms, wait_until="networkidle")
-            return page.content()
-        finally:
-            browser.close()
+    """Fully rendered HTML of a JS-heavy page (one browser at a time: see backend/browser.py)."""
+    with chromium() as browser:
+        page = browser.new_page(user_agent=USER_AGENT)
+        page.goto(url, timeout=timeout_ms, wait_until="networkidle")
+        return page.content()
 
 
 @dataclass
