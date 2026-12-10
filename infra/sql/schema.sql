@@ -639,3 +639,24 @@ CREATE POLICY "owner read access" ON price_plans
             WHERE c.id = price_plans.competitor_id AND tc.owner_id = auth.uid()
         )
     );
+
+-- Chat is private to each person (2026-12-10, find.md #5/#6). Before this, the backend fed a
+-- report's chat history from ALL viewers into the AI for the next viewer, and the owner saw
+-- every visitor's questions. Each message now records who asked; the backend only ever loads
+-- that person's own history, and each person can read only their own messages.
+-- Existing rows predate user_id: they're attributed to the company owner, who could already
+-- see all of them (so nothing becomes newly visible to anyone).
+-- (Text values use $$...$$ quoting so this block survives being pasted into Supabase.)
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE;
+UPDATE chat_messages cm SET user_id = tc.owner_id
+    FROM target_companies tc
+    WHERE cm.user_id IS NULL AND cm.scope = $$company$$ AND tc.id = cm.subject_id;
+UPDATE chat_messages cm SET user_id = tc.owner_id
+    FROM reports r JOIN target_companies tc ON tc.id = r.target_company_id
+    WHERE cm.user_id IS NULL AND cm.scope = $$report$$ AND r.id = cm.subject_id;
+CREATE INDEX IF NOT EXISTS chat_messages_user_idx ON chat_messages (user_id, created_at);
+
+DROP POLICY IF EXISTS "owner or shared read access" ON chat_messages;
+DROP POLICY IF EXISTS "own messages only" ON chat_messages;
+CREATE POLICY "own messages only" ON chat_messages
+    FOR SELECT USING (user_id = auth.uid());

@@ -316,6 +316,35 @@ def test_price_refresh_failure_keeps_old_plans(session, company, monkeypatch):
     assert session.execute(select(PricePlanRow.plan)).scalars().all() == ["Old"]
 
 
+def test_price_refresh_that_finds_no_plans_keeps_the_old_ones(session, company, monkeypatch):
+    # find.md #9: an extraction returning nothing (a rate-limited AI call, a bot wall, a
+    # half-loaded page) used to delete the stored plans and leave nothing in their place.
+    private = competitor(session, "Private Co")
+    source = Source(competitor_id=private.id, source_type="pricing", url="https://p.co/pricing")
+    session.add(source)
+    session.flush()
+    session.add(Snapshot(source_id=source.id, content="captcha page", content_hash="new"))
+    session.add(PricePlanRow(competitor_id=private.id, source_id=source.id, plan="Pro", price=10, source_hash="old"))
+    session.commit()
+
+    monkeypatch.setattr(main, "extract_price_plans", lambda name, text: [])
+    assert client.post(f"/market/competitors/{private.id}/prices").json() == {"plans": 1}
+    session.expire_all()
+    assert session.execute(select(PricePlanRow.plan)).scalars().all() == ["Pro"]
+
+
+def test_funding_refresh_that_finds_no_rounds_keeps_the_old_ones(session, company, monkeypatch):
+    private = competitor(session, "Private Co")
+    session.add(FundingRoundRow(competitor_id=private.id, round="Seed", source_url="https://x"))
+    session.commit()
+
+    monkeypatch.setattr(main, "find_funding", lambda name, website: funding.FundingProfile(None, []))
+    assert client.post(f"/market/competitors/{private.id}/funding").json()["rounds"] == 1
+    session.expire_all()
+    assert session.execute(select(FundingRoundRow.round)).scalars().all() == ["Seed"]
+    assert competitor(session, "Private Co").funding_checked_at is not None  # still counts as checked
+
+
 def run_twice_at_once(target):
     """Runs `target` in two threads at once; returns any exceptions they raised."""
     errors = []

@@ -28,8 +28,9 @@ def world(db_conn, make_user):
       (ids["signal"], ids["source"], ids["snapshot"]))
     q("INSERT INTO reports (id, target_company_id, week_start, week_end, signal_ids) "
       "VALUES (%s, %s, '2026-01-01', '2026-01-08', ARRAY[%s]::uuid[])", (ids["report"], ids["company"], ids["signal"]))
-    q("INSERT INTO chat_messages (scope, subject_id, role, content) VALUES ('report', %s, 'user', 'q1'), "
-      "('company', %s, 'user', 'q2')", (ids["report"], ids["company"]))
+    q("INSERT INTO chat_messages (scope, subject_id, role, content, user_id) VALUES "
+      "('report', %s, 'user', 'q1', %s), ('company', %s, 'user', 'q2', %s), ('report', %s, 'user', 'invited q', %s)",
+      (ids["report"], owner, ids["company"], owner, ids["report"], invited))
     return {"owner": owner, "stranger": stranger, "invited": invited, **ids}
 
 
@@ -94,20 +95,24 @@ def test_owner_can_share_and_flip_visibility(db_conn, world):
             db_conn.execute("UPDATE reports SET visibility = 'everyone' WHERE id = %s", (world["report"],))
 
 
-def test_chat_history_visibility(db_conn, world):
-    def chat_count():
-        return db_conn.execute("SELECT count(*) FROM chat_messages").fetchone()[0]
+def test_chat_history_is_visible_only_to_whoever_wrote_it(db_conn, world):
+    # find.md #5: each person sees only their own chat. The owner no longer sees invited
+    # viewers' questions mixed into their history, and an invited viewer can now see their own
+    # (before, the policy's join through target_companies hid it from everyone but the owner).
+    db_conn.execute("INSERT INTO report_shares (report_id, email) VALUES (%s, 'invited@example.com')", (world["report"],))
+    db_conn.execute("UPDATE reports SET visibility = 'public' WHERE id = %s", (world["report"],))
+
+    def chat():
+        return sorted(r[0] for r in db_conn.execute("SELECT content FROM chat_messages").fetchall())
 
     with as_user(db_conn, world["owner"], "owner@example.com"):
-        assert chat_count() == 2
+        assert chat() == ["q1", "q2"]
+    with as_user(db_conn, world["invited"], "invited@example.com"):
+        assert chat() == ["invited q"]
     with as_user(db_conn, world["stranger"], "stranger@example.com"):
-        assert chat_count() == 0
-    db_conn.execute("UPDATE reports SET visibility = 'public' WHERE id = %s", (world["report"],))
+        assert chat() == []
     with as_user(db_conn, None, role="anon"):
-        # Documents current behavior: the policy's join through target_companies is hidden by
-        # that table's owner-only RLS, so even a public report's chat history is owner-only —
-        # despite the policy comment in schema.sql. Never the company chat either way.
-        assert chat_count() == 0
+        assert chat() == []
 
 
 def test_owner_can_see_run_status(db_conn, world):

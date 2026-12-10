@@ -5,6 +5,7 @@ the pipeline can also be driven from a script or the scheduled Cloud Run service
 going through HTTP at all.
 """
 
+import hmac
 import logging
 import os
 import threading
@@ -106,11 +107,17 @@ DUE_CHECK_GRACE = timedelta(hours=1)
 
 @app.middleware("http")
 async def require_shared_secret(request: Request, call_next):
-    if (
-        PIPELINE_SHARED_SECRET
-        and request.url.path != "/health"
-        and request.headers.get("x-pipeline-secret") != PIPELINE_SHARED_SECRET
-    ):
+    if request.url.path == "/health":
+        return await call_next(request)
+    if not PIPELINE_SHARED_SECRET:
+        # Unset is only acceptable locally. On Cloud Run (which sets K_SERVICE) it would leave
+        # the public URL open to anyone, so refuse everything until the secret is configured.
+        if os.environ.get("K_SERVICE"):
+            return JSONResponse(
+                {"detail": "Service misconfigured: PIPELINE_SHARED_SECRET is not set"}, status_code=503
+            )
+        return await call_next(request)
+    if not hmac.compare_digest(request.headers.get("x-pipeline-secret", ""), PIPELINE_SHARED_SECRET):
         return JSONResponse({"detail": "Unauthorized"}, status_code=401)
     return await call_next(request)
 
@@ -529,23 +536,27 @@ def refresh_competitor_funding(competitor_id: str) -> dict:
 
 def _refresh_funding(session, competitor: Competitor) -> int:
     """Looks up one competitor's funding (web search + LLM), replaces its stored rounds and
-    fills in a stock ticker if it's publicly traded. Returns the number of rounds found.
-    Raises without touching stored data if the lookup fails."""
+    fills in a stock ticker if it's publicly traded. Returns the number of rounds now stored.
+    Raises without touching stored data if the lookup fails. A lookup that finds no rounds
+    keeps the stored ones: a search glitch shouldn't erase a funding history (find.md #9)."""
     profile = find_funding(competitor.name, competitor.website)
     _lock_competitor_market_rows(session, competitor.id)
-    session.execute(delete(FundingRoundRow).where(FundingRoundRow.competitor_id == competitor.id))
-    for r in profile.rounds:
-        session.add(FundingRoundRow(
-            competitor_id=competitor.id, round=r.round, announced_on=r.announced_on,
-            amount_usd=r.amount_usd, valuation_usd=r.valuation_usd, investors=r.investors,
-            source_url=r.source_url,
-        ))
+    if profile.rounds:
+        session.execute(delete(FundingRoundRow).where(FundingRoundRow.competitor_id == competitor.id))
+        for r in profile.rounds:
+            session.add(FundingRoundRow(
+                competitor_id=competitor.id, round=r.round, announced_on=r.announced_on,
+                amount_usd=r.amount_usd, valuation_usd=r.valuation_usd, investors=r.investors,
+                source_url=r.source_url,
+            ))
     # Only fill in a ticker the user hasn't set — never overwrite their choice.
     if competitor.stock_ticker is None and profile.ticker:
         competitor.stock_ticker = profile.ticker
     competitor.funding_checked_at = datetime.now(timezone.utc)
     session.commit()
-    return len(profile.rounds)
+    return session.execute(
+        select(func.count()).select_from(FundingRoundRow).where(FundingRoundRow.competitor_id == competitor.id)
+    ).scalar_one()
 
 
 def _lock_competitor_market_rows(session, competitor_id: uuid.UUID) -> None:
@@ -611,6 +622,10 @@ def _refresh_prices(session, competitor: Competitor) -> int:
         if stored_hash == snapshot.content_hash:
             continue  # page unchanged since the last extraction
         plans = extract_price_plans(competitor.name, snapshot.content)
+        if not plans:
+            # Nothing extracted: far more often a bad fetch or a failed AI call than a pricing
+            # page that really lists no plans. Keep what's stored (find.md #9).
+            continue
         _lock_competitor_market_rows(session, competitor.id)
         # Another refresh may have stored this exact page version while we were extracting.
         stored_hash = session.execute(
@@ -688,9 +703,13 @@ def discover_sources(body: DiscoverSourcesRequest) -> dict:
 
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
+    # The signed-in user asking (auth.users.id). The frontend's /api/chat sends it only after
+    # checking the session, so chat requires a login, and each person's history stays theirs.
+    user_id: uuid.UUID
 
 
-# Per report/company, per hour. A message is a live Groq call, so this bounds cost and abuse.
+# Per user, per hour, across all their chats. A message is a live Groq call, so this bounds
+# cost and abuse without one person using up the limit for everyone else.
 CHAT_RATE_LIMIT_PER_HOUR = 30
 # Past messages loaded for context — matches backend/chat/qa.py's HISTORY_TURNS_KEPT.
 CHAT_HISTORY_ROWS = 6
@@ -702,14 +721,13 @@ COMPANY_CHAT_RECENT_SIGNALS = 8
 COMPANY_CHAT_RELEVANT_SNAPSHOTS = 5
 
 
-def _check_chat_rate_limit(session, scope: str, subject_id: uuid.UUID) -> None:
+def _check_chat_rate_limit(session, user_id: uuid.UUID) -> None:
     since = datetime.now(timezone.utc) - timedelta(hours=1)
     count = session.execute(
         select(func.count())
         .select_from(ChatMessageRow)
         .where(
-            ChatMessageRow.scope == scope,
-            ChatMessageRow.subject_id == subject_id,
+            ChatMessageRow.user_id == user_id,
             ChatMessageRow.role == "user",
             ChatMessageRow.created_at >= since,
         )
@@ -720,10 +738,16 @@ def _check_chat_rate_limit(session, scope: str, subject_id: uuid.UUID) -> None:
         )
 
 
-def _load_chat_history(session, scope: str, subject_id: uuid.UUID) -> list[ChatMessage]:
+def _load_chat_history(session, scope: str, subject_id: uuid.UUID, user_id: uuid.UUID) -> list[ChatMessage]:
+    """This person's own earlier messages only: on a shared or public report, other viewers'
+    questions must never reach the AI (find.md #5)."""
     rows = session.execute(
         select(ChatMessageRow)
-        .where(ChatMessageRow.scope == scope, ChatMessageRow.subject_id == subject_id)
+        .where(
+            ChatMessageRow.scope == scope,
+            ChatMessageRow.subject_id == subject_id,
+            ChatMessageRow.user_id == user_id,
+        )
         .order_by(ChatMessageRow.created_at.desc())
         .limit(CHAT_HISTORY_ROWS)
     ).scalars().all()
@@ -747,7 +771,13 @@ def _signal_context(s: Signal, include_content: bool) -> SignalContext:
 
 
 def _stream_chat_answer(
-    session, scope: str, subject_id: uuid.UUID, system_prompt: str, history: list[ChatMessage], question: str
+    session,
+    scope: str,
+    subject_id: uuid.UUID,
+    user_id: uuid.UUID,
+    system_prompt: str,
+    history: list[ChatMessage],
+    question: str,
 ) -> StreamingResponse:
     """Streams the answer token-by-token, then persists it once generation finishes. The
     session stays open past this function's return — StreamingResponse pulls from `generate()`
@@ -767,7 +797,9 @@ def _stream_chat_answer(
             try:
                 answer = "".join(chunks)
                 if answer:
-                    session.add(ChatMessageRow(scope=scope, subject_id=subject_id, role="assistant", content=answer))
+                    session.add(ChatMessageRow(
+                        scope=scope, subject_id=subject_id, role="assistant", content=answer, user_id=user_id
+                    ))
                     session.commit()
             finally:
                 session.close()
@@ -786,8 +818,8 @@ def chat_about_report(report_id: str, body: ChatRequest) -> StreamingResponse:
         if report is None:
             raise HTTPException(status_code=404, detail="Report not found")
 
-        _check_chat_rate_limit(session, "report", subject_id)
-        history = _load_chat_history(session, "report", subject_id)
+        _check_chat_rate_limit(session, body.user_id)
+        history = _load_chat_history(session, "report", subject_id, body.user_id)
 
         signals = session.execute(select(Signal).where(Signal.id.in_(report.signal_ids or []))).scalars().all()
         system_prompt = build_report_system_prompt(
@@ -798,9 +830,11 @@ def chat_about_report(report_id: str, body: ChatRequest) -> StreamingResponse:
             signals=[_signal_context(s, include_content=True) for s in signals],
         )
 
-        session.add(ChatMessageRow(scope="report", subject_id=subject_id, role="user", content=body.question))
+        session.add(ChatMessageRow(
+            scope="report", subject_id=subject_id, role="user", content=body.question, user_id=body.user_id
+        ))
         session.commit()
-        return _stream_chat_answer(session, "report", subject_id, system_prompt, history, body.question)
+        return _stream_chat_answer(session, "report", subject_id, body.user_id, system_prompt, history, body.question)
     except Exception:
         session.close()
         raise
@@ -817,8 +851,8 @@ def chat_about_company(target_company_id: str, body: ChatRequest) -> StreamingRe
         if target_company is None:
             raise HTTPException(status_code=404, detail="Company not found")
 
-        _check_chat_rate_limit(session, "company", subject_id)
-        history = _load_chat_history(session, "company", subject_id)
+        _check_chat_rate_limit(session, body.user_id)
+        history = _load_chat_history(session, "company", subject_id, body.user_id)
 
         competitors = session.execute(
             select(Competitor).where(Competitor.target_company_id == subject_id)
@@ -860,9 +894,11 @@ def chat_about_company(target_company_id: str, body: ChatRequest) -> StreamingRe
             ],
         )
 
-        session.add(ChatMessageRow(scope="company", subject_id=subject_id, role="user", content=body.question))
+        session.add(ChatMessageRow(
+            scope="company", subject_id=subject_id, role="user", content=body.question, user_id=body.user_id
+        ))
         session.commit()
-        return _stream_chat_answer(session, "company", subject_id, system_prompt, history, body.question)
+        return _stream_chat_answer(session, "company", subject_id, body.user_id, system_prompt, history, body.question)
     except Exception:
         session.close()
         raise

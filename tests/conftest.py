@@ -239,6 +239,13 @@ def fake_web(monkeypatch):
     for cls in (base.StaticPageCollector, base.RenderedPageCollector, base.HackerNewsCollector):
         monkeypatch.setattr(cls, "fetch_raw", lambda self: web.fetch(self))
     monkeypatch.setattr(base, "is_allowed_by_robots", lambda url: True)
+
+    # The fake sites (rival.example, ...) are "on the public internet": every name resolves to
+    # a public address, so the collectors' real internal-address check still runs.
+    def public_dns(host, port, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port or 0))]
+
+    monkeypatch.setattr(base.socket, "getaddrinfo", public_dns)
     return web
 
 

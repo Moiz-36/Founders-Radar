@@ -198,4 +198,7 @@ class ChatMessage(Base):
     subject_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     role: Mapped[str] = mapped_column(String)  # user | assistant
     content: Mapped[str] = mapped_column(Text, nullable=False)
+    # Who asked (auth.users.id): chat is private to each person. Nullable only for rows from
+    # before this column existed that couldn't be attributed (see infra/sql/schema.sql).
+    user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)

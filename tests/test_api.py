@@ -45,6 +45,24 @@ def test_health_and_shared_secret(monkeypatch):
     assert client.get("/health").status_code == 200  # health stays open for Cloud Run probes
 
 
+def test_on_cloud_run_a_missing_secret_locks_the_api_instead_of_opening_it(monkeypatch):
+    # find.md #8: the secret check was a no-op when PIPELINE_SHARED_SECRET was unset, so a
+    # deploy that dropped it left the public Cloud Run URL open to runs, chat and DB writes.
+    monkeypatch.setenv("K_SERVICE", "founders-radar-api")  # Cloud Run sets this on every instance
+    monkeypatch.setattr(main, "PIPELINE_SHARED_SECRET", "")
+    response = client.post(f"/run/{MISSING}")
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Service misconfigured: PIPELINE_SHARED_SECRET is not set"}
+    assert client.post("/discover/competitors", json={"company_name": "Acme"}).status_code == 503
+    assert client.get("/health").status_code == 200  # probes still pass
+
+
+def test_locally_a_missing_secret_is_still_allowed(monkeypatch):
+    monkeypatch.delenv("K_SERVICE", raising=False)
+    monkeypatch.setattr(main, "PIPELINE_SHARED_SECRET", "")
+    assert client.post(f"/run/{MISSING}").status_code == 404  # reached the route
+
+
 @pytest.mark.parametrize("unset", [["TAVILY_API_KEY"], ["GROQ_API_KEY"], ["GROQ_API_KEY", "TAVILY_API_KEY"]])
 def test_health_names_missing_settings(monkeypatch, unset):
     # Without these keys search/AI features can't work, but /health used to say "ok" anyway.
@@ -82,8 +100,9 @@ def test_health_treats_blank_setting_as_missing(monkeypatch):
 def test_bad_or_missing_ids_are_404(bad_id):
     assert client.post(f"/run/{bad_id}").status_code == 404
     assert client.get(f"/reports/{bad_id}/pdf").status_code == 404
-    assert client.post(f"/chat/report/{bad_id}", json={"question": "hi"}).status_code == 404
-    assert client.post(f"/chat/company/{bad_id}", json={"question": "hi"}).status_code == 404
+    body = {"question": "hi", "user_id": str(uuid.uuid4())}
+    assert client.post(f"/chat/report/{bad_id}", json=body).status_code == 404
+    assert client.post(f"/chat/company/{bad_id}", json=body).status_code == 404
 
 
 def test_run_starts_in_background_and_rejects_double_start(session, company, fake_llm):
@@ -167,32 +186,65 @@ def fake_chat(monkeypatch):
     return prompts
 
 
-def test_report_chat_streams_persists_and_uses_history(session, report_id, fake_chat):
-    response = client.post(f"/chat/report/{report_id}", json={"question": "What changed?"})
+@pytest.fixture
+def asker(make_user):
+    return make_user()
+
+
+def ask(scope, subject, question, user):
+    return client.post(f"/chat/{scope}/{subject}", json={"question": question, "user_id": str(user)})
+
+
+def test_report_chat_streams_persists_and_uses_history(session, report_id, fake_chat, asker):
+    response = ask("report", report_id, "What changed?", asker)
     assert response.status_code == 200 and response.text == "Answer text."
     rows = session.execute(select(ChatMessage).order_by(ChatMessage.created_at)).scalars().all()
-    assert [(r.role, r.content) for r in rows] == [("user", "What changed?"), ("assistant", "Answer text.")]
+    assert [(r.role, r.content, r.user_id) for r in rows] == [
+        ("user", "What changed?", asker), ("assistant", "Answer text.", asker)]
     assert "$199" in fake_chat[0][0]["content"]  # the report's signals are in the system prompt
 
-    client.post(f"/chat/report/{report_id}", json={"question": "And?"})
+    ask("report", report_id, "And?", asker)
     assert [m["content"] for m in fake_chat[1][1:]] == ["What changed?", "Answer text.", "And?"]
 
 
-def test_chat_rejects_bad_questions(report_id, fake_chat):
-    assert client.post(f"/chat/report/{report_id}", json={"question": ""}).status_code == 422
-    assert client.post(f"/chat/report/{report_id}", json={"question": "q" * 2001}).status_code == 422
-    assert client.post(f"/chat/report/{report_id}", json={}).status_code == 422
+def test_report_chat_history_is_private_to_each_user(report_id, fake_chat, make_user):
+    # find.md #5: on a public/shared report, every viewer's questions used to be fed to the AI
+    # as "history" for the next viewer, who could simply ask what others had asked.
+    first, second = make_user(), make_user()
+    ask("report", report_id, "Is our layoff plan visible here?", first)
+    ask("report", report_id, "What changed?", second)
+    assert [m["content"] for m in fake_chat[1][1:]] == ["What changed?"]  # none of the first user's chat
 
 
-def test_chat_rate_limit(session, report_id, fake_chat):
+def test_chat_needs_to_know_who_is_asking(report_id, company, fake_chat):
+    # find.md #6: the backend refuses chat that isn't from a signed-in user (the frontend
+    # sends the user id only after checking the session).
+    for scope, subject in (("report", report_id), ("company", company)):
+        response = client.post(f"/chat/{scope}/{subject}", json={"question": "hi"})
+        assert response.status_code == 422
+        response = client.post(f"/chat/{scope}/{subject}", json={"question": "hi", "user_id": "not-a-uuid"})
+        assert response.status_code == 422
+    assert fake_chat == []  # no AI call was made
+
+
+def test_chat_rejects_bad_questions(report_id, fake_chat, asker):
+    assert ask("report", report_id, "", asker).status_code == 422
+    assert ask("report", report_id, "q" * 2001, asker).status_code == 422
+    assert client.post(f"/chat/report/{report_id}", json={"user_id": str(asker)}).status_code == 422
+
+
+def test_chat_rate_limit_is_per_user(session, report_id, company, fake_chat, make_user):
+    # Per user, across all their chats: one person can't use up the limit for everyone else,
+    # and can't get around it by switching between reports.
+    busy, other = make_user(), make_user()
     for _ in range(main.CHAT_RATE_LIMIT_PER_HOUR):
-        session.add(ChatMessage(scope="report", subject_id=report_id, role="user", content="q"))
+        session.add(ChatMessage(scope="company", subject_id=company, role="user", content="q", user_id=busy))
     session.commit()
-    response = client.post(f"/chat/report/{report_id}", json={"question": "one more"})
-    assert response.status_code == 429
+    assert ask("report", report_id, "one more", busy).status_code == 429
+    assert ask("report", report_id, "my first", other).status_code == 200
 
 
-def test_chat_llm_failure_gives_a_message_and_saves_nothing(session, report_id, monkeypatch):
+def test_chat_llm_failure_gives_a_message_and_saves_nothing(session, report_id, monkeypatch, asker):
     from backend.chat import qa
 
     def broken(messages, max_tokens):
@@ -200,22 +252,22 @@ def test_chat_llm_failure_gives_a_message_and_saves_nothing(session, report_id, 
         yield  # pragma: no cover
 
     monkeypatch.setattr(qa, "stream_text", broken)
-    response = client.post(f"/chat/report/{report_id}", json={"question": "hi"})
+    response = ask("report", report_id, "hi", asker)
     assert "something went wrong" in response.text
     roles = session.execute(select(ChatMessage.role)).scalars().all()
     assert roles == ["user"]
 
 
-def test_company_chat_uses_semantic_search(session, company, report_id, fake_chat):
-    response = client.post(f"/chat/company/{company}", json={"question": "What does growth cost?"})
+def test_company_chat_uses_semantic_search(session, company, report_id, fake_chat, asker):
+    response = ask("company", company, "What does growth cost?", asker)
     assert response.status_code == 200
     system = fake_chat[0][0]["content"]
     assert "Rival (competitor)" in system and "growth plan $199" in system
 
 
-def test_company_chat_with_no_competitors(make_company, fake_chat):
+def test_company_chat_with_no_competitors(make_company, fake_chat, asker):
     empty = make_company(name="Empty")
-    assert client.post(f"/chat/company/{empty}", json={"question": "anything?"}).status_code == 200
+    assert ask("company", empty, "anything?", asker).status_code == 200
     assert "(none tracked yet)" in fake_chat[0][0]["content"]
 
 
@@ -253,6 +305,9 @@ class CountingPlaywright:
         outer = self
 
         class Page:
+            def route(self, pattern, handler):
+                pass
+
             def goto(self, url, **kwargs):
                 time.sleep(0.3)  # long enough for the other thread to try launching too
 
