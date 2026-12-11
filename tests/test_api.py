@@ -466,3 +466,12 @@ def test_chat_can_be_switched_off(report_id, company, fake_chat, asker, monkeypa
         response = client.post(path, json={"question": "hi", "user_id": str(asker)})
         assert response.status_code == 503
         assert "turned off" in response.json()["detail"]
+
+
+def test_health_fails_when_the_database_is_behind_the_code(monkeypatch):
+    # Deployed before infra/sql/schema.sql was applied: most features would error, so /health
+    # must say so loudly (a failing check), not "ok" with a note nobody reads.
+    monkeypatch.setattr(main, "_schema_problems", ["competitors.ticker_auto"])
+    response = client.get("/health")
+    assert response.status_code == 503
+    assert response.json() == {"status": "schema_behind", "schema_problems": ["competitors.ticker_auto"]}

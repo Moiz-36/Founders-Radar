@@ -698,3 +698,24 @@ def test_a_short_pricing_page_is_one_ai_call(monkeypatch):
     monkeypatch.setattr(pricing, "complete_json", lambda s, u, max_tokens=2048: calls.append(u) or {"plans": []})
     pricing.extract_price_plans("Acme", "pro $10 per month")
     assert len(calls) == 1
+
+
+def test_a_ticker_the_user_removed_stays_removed(session, db_conn, make_user, monkeypatch):
+    # The founder deletes a wrong automatic ticker (e.g. a private company matched to a listed
+    # namesake). The next lookup, including the 30-day recheck, must not put it back.
+    owner = make_user()
+    company_id, competitor_id = uuid.uuid4(), uuid.uuid4()
+    db_conn.execute("INSERT INTO target_companies (id, name, owner_id) VALUES (%s, 'A', %s)", (company_id, owner))
+    db_conn.execute("INSERT INTO competitors (id, target_company_id, name) VALUES (%s, %s, 'C')", (competitor_id, company_id))
+    monkeypatch.setattr(main, "find_funding", lambda name, website: funding.FundingProfile("AUTO", []))
+    client.post(f"/market/competitors/{competitor_id}/funding")
+    with as_user(db_conn, owner):
+        db_conn.execute("UPDATE competitors SET stock_ticker = NULL WHERE id = %s", (competitor_id,))
+    client.post(f"/market/competitors/{competitor_id}/funding")
+    assert db_conn.execute("SELECT stock_ticker FROM competitors WHERE id = %s", (competitor_id,)).fetchone()[0] is None
+
+    # Typing one in again later is still the founder's choice.
+    with as_user(db_conn, owner):
+        db_conn.execute("UPDATE competitors SET stock_ticker = 'MINE' WHERE id = %s", (competitor_id,))
+    client.post(f"/market/competitors/{competitor_id}/funding")
+    assert db_conn.execute("SELECT stock_ticker FROM competitors WHERE id = %s", (competitor_id,)).fetchone()[0] == "MINE"

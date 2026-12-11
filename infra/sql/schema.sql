@@ -677,10 +677,13 @@ ALTER TABLE sources ADD COLUMN IF NOT EXISTS prices_checked_hash TEXT;
 -- later lookup may correct it. Any change a signed-in user makes through the app (the
 -- authenticated/anon API roles) marks it as theirs, and it's never replaced automatically.
 ALTER TABLE competitors ADD COLUMN IF NOT EXISTS ticker_auto BOOLEAN NOT NULL DEFAULT false;
+-- ticker_cleared: the founder removed the ticker, so lookups must not fill it in again.
+ALTER TABLE competitors ADD COLUMN IF NOT EXISTS ticker_cleared BOOLEAN NOT NULL DEFAULT false;
 CREATE OR REPLACE FUNCTION mark_ticker_user_set() RETURNS trigger LANGUAGE plpgsql AS $fn$
 BEGIN
     IF current_user IN ($$authenticated$$, $$anon$$) AND NEW.stock_ticker IS DISTINCT FROM OLD.stock_ticker THEN
         NEW.ticker_auto := false;
+        NEW.ticker_cleared := NEW.stock_ticker IS NULL;
     END IF;
     RETURN NEW;
 END

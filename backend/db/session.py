@@ -5,6 +5,8 @@ import os
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from backend.settings import env_int
+
 DATABASE_URL = os.environ["DATABASE_URL"]
 
 # Use Supabase's connection pooler URL in production. Sessions are kept short (none is held
@@ -13,8 +15,8 @@ DATABASE_URL = os.environ["DATABASE_URL"]
 engine = create_engine(
     DATABASE_URL,
     pool_pre_ping=True,
-    pool_size=int(os.environ.get("DB_POOL_SIZE", "5")),
-    max_overflow=int(os.environ.get("DB_MAX_OVERFLOW", "5")),
+    pool_size=env_int("DB_POOL_SIZE", 5),
+    max_overflow=env_int("DB_MAX_OVERFLOW", 5),
     pool_timeout=10,
 )
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)

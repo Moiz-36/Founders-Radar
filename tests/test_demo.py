@@ -237,3 +237,50 @@ def test_demo_chat_has_a_shared_hourly_cap(seeded, fake_chat, monkeypatch):
     uid, company_id = seeded
     monkeypatch.setattr(main, "DEMO_CHAT_LIMIT_PER_HOUR", 2)
     assert [ask(company_id, uid).status_code for _ in range(3)] == [200, 200, 429]
+
+
+# --- Edge-case hardening (2026-12-11) --------------------------------------------------------
+
+
+def test_seed_refuses_an_account_that_owns_real_data(session, db_conn, make_user):
+    # A typo'd email or the wrong .env must not wipe a real user's companies.
+    uid = make_user("founder@realco.com")
+    db_conn.execute("INSERT INTO target_companies (name, owner_id) VALUES ('Real Co', %s)", (uid,))
+    with pytest.raises(demo_seed.DemoAccountInUse):
+        demo_seed.seed_demo(session, "founder@realco.com")
+    session.rollback()
+    assert db_conn.execute("SELECT count(*) FROM target_companies WHERE owner_id = %s", (uid,)).fetchone()[0] == 1
+    assert db_conn.execute("SELECT count(*) FROM profiles WHERE id = %s AND is_demo", (uid,)).fetchone()[0] == 0
+
+
+def test_seed_can_be_forced_onto_an_account_with_data(session, db_conn, make_user):
+    uid = make_user("old-demo@foundersradar.app")
+    db_conn.execute("INSERT INTO target_companies (name, owner_id) VALUES ('Old', %s)", (uid,))
+    demo_seed.seed_demo(session, "old-demo@foundersradar.app", force=True)
+    assert db_conn.execute("SELECT count(*) FROM profiles WHERE id = %s AND is_demo", (uid,)).fetchone()[0] == 1
+
+
+def test_demo_chat_also_has_a_shared_per_minute_cap(seeded, fake_chat, monkeypatch):
+    # The hourly cap alone lets 40 questions land in one minute, starving real users of Groq
+    # tokens and request slots.
+    uid, company_id = seeded
+    monkeypatch.setattr(main, "DEMO_CHAT_LIMIT_PER_MINUTE", 2)
+    responses = [ask(company_id, uid) for _ in range(3)]
+    assert [r.status_code for r in responses] == [200, 200, 429]
+    assert "minute" in responses[2].json()["detail"]
+
+
+def test_demo_pdfs_have_a_shared_per_minute_cap(seeded, db_conn, monkeypatch, make_user):
+    monkeypatch.setattr(main, "render_report_pdf", lambda session, report: b"%PDF-fake")
+    monkeypatch.setattr(main, "DEMO_PDF_LIMIT_PER_MINUTE", 1)
+    demo_report = db_conn.execute("SELECT id FROM reports WHERE target_company_id = %s LIMIT 1", (seeded[1],)).fetchone()[0]
+    assert [client.get(f"/reports/{demo_report}/pdf").status_code for _ in range(2)] == [200, 429]
+
+    # Real users' PDFs are never limited by demo traffic.
+    owner = make_user()
+    company_id = uuid.uuid4()
+    db_conn.execute("INSERT INTO target_companies (id, name, owner_id) VALUES (%s, 'Real', %s)", (company_id, owner))
+    report_id = db_conn.execute(
+        "INSERT INTO reports (target_company_id, week_start, week_end) VALUES (%s, '2026-01-01', '2026-01-08') RETURNING id",
+        (company_id,)).fetchone()[0]
+    assert [client.get(f"/reports/{report_id}/pdf").status_code for _ in range(3)] == [200, 200, 200]

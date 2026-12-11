@@ -66,6 +66,7 @@ class Competitor(Base):
     # True when a funding lookup filled in stock_ticker (a later lookup may correct it); a
     # ticker the founder set is never replaced. See infra/sql/schema.sql (find.md #28).
     ticker_auto: Mapped[bool] = mapped_column(default=False)
+    ticker_cleared: Mapped[bool] = mapped_column(default=False)
 
     target_company: Mapped["TargetCompany"] = relationship(back_populates="competitors")
     sources: Mapped[list["Source"]] = relationship(back_populates="competitor")

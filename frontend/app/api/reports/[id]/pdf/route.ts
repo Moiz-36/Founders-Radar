@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { pipelineHeaders } from "@/lib/pipelineFetch";
+import { pipelineErrorResponse, pipelineHeaders } from "@/lib/pipelineFetch";
 import { createClient } from "@/lib/supabase/server";
 
 // PDF rendering (headless Chromium) can take a while on a cold instance.
@@ -30,7 +30,8 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
     return NextResponse.json({ error: "Could not reach the pipeline service" }, { status: 502 });
   }
   if (!response.ok) {
-    return NextResponse.json({ error: "Could not generate the PDF" }, { status: 502 });
+    // A busy demo (429) says so; anything else is a generic failure.
+    return pipelineErrorResponse(response, "Could not generate the PDF");
   }
 
   return new NextResponse(response.body, {

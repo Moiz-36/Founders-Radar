@@ -51,6 +51,7 @@ from backend.db.models import (
 )
 from backend.db.schema_check import expected_schema, schema_problems
 from backend.db.session import SessionLocal, engine
+from backend.settings import env_int
 from backend.detection.change_detector import detect_change, embed
 from backend.discovery import find_competitors, find_sources
 from backend.llm import wait_budget
@@ -108,7 +109,7 @@ RUN_STALE_AFTER = timedelta(minutes=5)
 # Cloud Scheduler's 30-minute attempt deadline (infra/scheduler_config.yaml); past it, the
 # pass counts as failed and is retried while still running. Companies it didn't reach stay
 # due and go first tomorrow (most overdue first).
-SCHEDULED_TIME_BUDGET_SECONDS = int(os.environ.get("PIPELINE_TIME_BUDGET_SECONDS", "1500"))
+SCHEDULED_TIME_BUDGET_SECONDS = env_int("PIPELINE_TIME_BUDGET_SECONDS", 1500)
 # The scheduler fires at a fixed time, but a run's own timestamps land a little after it.
 # Without slack, a 7-day company checked at 08:00:40 isn't due at 08:00:10 a week later and
 # slips to day 8.
@@ -169,13 +170,16 @@ def _require_web_search() -> None:
 
 
 @app.get("/health")
-def health() -> dict:
+def health():
+    # The database is behind the code (schema.sql not applied): most features would fail, so
+    # this check fails too, where a deploy or uptime check will notice. Missing settings only
+    # break some features, so those stay a note on a passing check.
+    if _schema_problems:
+        return JSONResponse({"status": "schema_behind", "schema_problems": _schema_problems}, status_code=503)
     body: dict = {"status": "ok"}
     missing = missing_settings()
     if missing:
         body["missing_settings"] = missing
-    if _schema_problems:
-        body["schema_problems"] = _schema_problems
     return body
 
 
@@ -183,7 +187,11 @@ def health() -> dict:
 # One shared, read-only account (profiles.is_demo, set by backend/db/demo_seed.py). Its data is
 # invented, so it is never run; visitors may chat with it live, within a shared hourly cap.
 
-DEMO_CHAT_LIMIT_PER_HOUR = int(os.environ.get("DEMO_CHAT_LIMIT_PER_HOUR", "40"))
+DEMO_CHAT_LIMIT_PER_HOUR = env_int("DEMO_CHAT_LIMIT_PER_HOUR", 40)
+# Per-minute caps keep a burst of demo traffic from taking the request slots (4 per instance,
+# 3 instances), the single PDF browser and the shared Groq token budget from real users.
+DEMO_CHAT_LIMIT_PER_MINUTE = env_int("DEMO_CHAT_LIMIT_PER_MINUTE", 5)
+DEMO_PDF_LIMIT_PER_MINUTE = env_int("DEMO_PDF_LIMIT_PER_MINUTE", 3)
 
 
 def _demo_user_ids(session) -> set[uuid.UUID]:
@@ -221,17 +229,30 @@ def demo_session() -> dict:
         raise HTTPException(status_code=502, detail="The demo is unavailable right now") from None
 
 
-def _use_demo_chat_allowance(session) -> None:
-    """Counts one demo question against the hourly cap all demo visitors share. Records no
-    question text: other visitors share the account and can read its audit rows."""
-    used = session.execute(
-        text("SELECT count(*) FROM audit_events WHERE action = 'demo_chat' "
-             "AND created_at > now() - make_interval(hours => 1)")
-    ).scalar_one()
-    if used >= DEMO_CHAT_LIMIT_PER_HOUR:
-        raise HTTPException(status_code=429, detail="The demo has had a lot of questions this hour. Try again later.")
-    session.execute(text("INSERT INTO audit_events (action) VALUES ('demo_chat')"))
+def _use_demo_allowance(session, action: str, limits: list[tuple[int, int, str]]) -> None:
+    """Counts one use of `action` against caps all demo visitors share. `limits` holds
+    (max uses, window in seconds, message when reached). Locked, so simultaneous requests can't
+    all slip under a cap. Records nothing but the action: visitors share the account and can
+    read its audit rows."""
+    session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"demo:{action}"})
+    for limit, seconds, message in limits:
+        used = session.execute(
+            text("SELECT count(*) FROM audit_events WHERE action = :action "
+                 "AND created_at > now() - make_interval(secs => :secs)"),
+            {"action": action, "secs": seconds},
+        ).scalar_one()
+        if used >= limit:
+            session.rollback()
+            raise HTTPException(status_code=429, detail=message)
+    session.execute(text("INSERT INTO audit_events (action) VALUES (:action)"), {"action": action})
     session.commit()
+
+
+def _use_demo_chat_allowance(session) -> None:
+    _use_demo_allowance(session, "demo_chat", [
+        (DEMO_CHAT_LIMIT_PER_MINUTE, 60, "The demo is busy this minute. Try again in a minute."),
+        (DEMO_CHAT_LIMIT_PER_HOUR, 3600, "The demo has had a lot of questions this hour. Try again later."),
+    ])
 
 
 # --- Running the pipeline ------------------------------------------------------------------
@@ -571,6 +592,14 @@ def report_pdf(report_id: str) -> Response:
         report = session.get(Report, _parse_uuid(report_id, "Report"))
         if report is None:
             raise HTTPException(status_code=404, detail="Report not found")
+        owner_id = session.execute(
+            select(TargetCompany.owner_id).where(TargetCompany.id == report.target_company_id)
+        ).scalar_one_or_none()
+        if _is_demo_user(session, owner_id):
+            # Demo PDFs can be asked for by anyone, signed in or not; one browser renders them all.
+            _use_demo_allowance(session, "demo_pdf", [
+                (DEMO_PDF_LIMIT_PER_MINUTE, 60, "The demo is busy this minute. Try again in a minute."),
+            ])
         pdf = render_report_pdf(session, report)
     return Response(
         content=pdf,
@@ -679,7 +708,9 @@ def _refresh_funding(competitor_id: uuid.UUID, name: str, website: str | None) -
                 ))
         # Fill in or correct a ticker the lookup itself set earlier; never overwrite one the
         # founder set, and never clear one because a lookup came back empty (find.md #28).
-        if profile.ticker and (competitor.stock_ticker is None or competitor.ticker_auto):
+        # A ticker the founder removed stays removed (ticker_cleared, set by the database).
+        if profile.ticker and ((competitor.stock_ticker is None and not competitor.ticker_cleared)
+                               or competitor.ticker_auto):
             competitor.stock_ticker = profile.ticker
             competitor.ticker_auto = True
         competitor.funding_checked_at = datetime.now(timezone.utc)

@@ -155,9 +155,26 @@ def _demo_user_id(session: Session, email: str) -> uuid.UUID:
     return user_id
 
 
-def seed_demo(session: Session, email: str) -> uuid.UUID:
-    """Replaces everything the demo account owns with the example. Returns its company id."""
+class DemoAccountInUse(Exception):
+    """The email belongs to an account with its own data that isn't the demo yet."""
+
+
+def seed_demo(session: Session, email: str, force: bool = False) -> uuid.UUID:
+    """Replaces everything the demo account owns with the example. Returns its company id.
+
+    Refuses an account that owns companies but isn't already the demo, since seeding deletes
+    them: a typo'd email or the wrong .env would otherwise wipe a real user. `force` overrides."""
     user_id = _demo_user_id(session, email)
+    # One seed at a time, so two runs can't leave two copies of the example.
+    session.execute(text("SELECT pg_advisory_xact_lock(hashtext('demo_seed'))"))
+    is_demo = session.execute(text("SELECT is_demo FROM profiles WHERE id = :id"), {"id": user_id}).scalar()
+    owned = session.execute(text("SELECT count(*) FROM target_companies WHERE owner_id = :id"),
+                            {"id": user_id}).scalar_one()
+    if owned and not is_demo and not force:
+        raise DemoAccountInUse(
+            f"{email} owns {owned} compan{'y' if owned == 1 else 'ies'} and isn't the demo account; "
+            "seeding would delete them. Check the email, or pass --force if it really is the demo."
+        )
     now = datetime.now(timezone.utc)
     session.execute(
         text("INSERT INTO profiles (id, company_name, is_demo) VALUES (:id, :name, true) "
@@ -269,9 +286,13 @@ def seed_demo(session: Session, email: str) -> uuid.UUID:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("usage: python -m backend.db.demo_seed <demo login email>")
+    args = [a for a in sys.argv[1:] if a != "--force"]
+    if len(args) != 1:
+        sys.exit("usage: python -m backend.db.demo_seed <demo login email> [--force]")
     from backend.db.session import SessionLocal
 
     with SessionLocal() as s:
-        print(f"Demo company: {seed_demo(s, sys.argv[1])}")
+        try:
+            print(f"Demo company: {seed_demo(s, args[0], force='--force' in sys.argv)}")
+        except (DemoUserMissing, DemoAccountInUse) as e:
+            sys.exit(str(e))

@@ -41,7 +41,7 @@ def test_health_and_startup_report_schema_problems(monkeypatch, caplog):
     monkeypatch.setattr(main, "_schema_problems", [])  # restored afterwards, so other tests see a clean result
     with caplog.at_level("WARNING", logger="founders_radar.pipeline"), TestClient(main.app) as client:
         body = client.get("/health").json()
-    assert body == {"status": "ok", "schema_problems": ["missing column price_plans.brand_new_column"]}
+    assert body == {"status": "schema_behind", "schema_problems": ["missing column price_plans.brand_new_column"]}
     assert any("infra/sql/schema.sql" in r.getMessage() and "brand_new_column" in r.getMessage()
                for r in caplog.records if r.levelname == "WARNING")
 

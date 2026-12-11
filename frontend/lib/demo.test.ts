@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createIpLimiter, loadIsDemo, rejectIfDemo, startDemoSession } from "./demo";
+import { createDemoStatusCache, createIpLimiter, loadIsDemo, rejectIfDemo, startDemoSession } from "./demo";
 
 // A stand-in for the Supabase client: the signed-in user, and their profile row.
 function fakeSupabase(user: { id: string } | null, isDemo: boolean | null) {
@@ -65,5 +65,69 @@ describe("startDemoSession", () => {
     expect(await startDemoSession({ ...noToken, ip: "a", limiter })).toEqual({ ok: false, status: 503 });
     const badVerify = { fetchToken: ok.fetchToken, verify: async () => ({ error: { message: "expired" } }) };
     expect(await startDemoSession({ ...badVerify, ip: "b", limiter })).toEqual({ ok: false, status: 503 });
+  });
+});
+
+describe("startDemoSession time limit", () => {
+  it("gives up on a backend that doesn't answer in time, instead of hanging the sign-in", async () => {
+    let aborted = false;
+    const fetchToken = (signal: AbortSignal) =>
+      new Promise<string | null>((resolve) => {
+        signal.addEventListener("abort", () => {
+          aborted = true;
+          resolve(null);
+        });
+      });
+    const result = await startDemoSession({
+      ip: "slow",
+      limiter: createIpLimiter(5, 60_000),
+      fetchToken,
+      verify: async () => ({ error: null }),
+      timeoutMs: 20,
+    });
+    expect(result).toEqual({ ok: false, status: 503 });
+    expect(aborted).toBe(true); // the request itself is cancelled, not left running
+  });
+});
+
+describe("createDemoStatusCache", () => {
+  // A client whose signed-in user can change without a page reload (sign out of the demo, then
+  // sign in to a real account on /login).
+  function switchingClient(profiles: Record<string, boolean>) {
+    const state = { userId: "demo-user" as string | null, profileReads: 0 };
+    const client = {
+      auth: {
+        getSession: async () => ({ data: { session: state.userId ? { user: { id: state.userId } } : null } }),
+        getUser: async () => ({ data: { user: state.userId ? { id: state.userId } : null } }),
+      },
+      from: () => ({
+        select: () => ({
+          eq: (_c: string, id: string) => ({
+            maybeSingle: async () => {
+              state.profileReads++;
+              return { data: { is_demo: profiles[id] ?? false } };
+            },
+          }),
+        }),
+      }),
+    };
+    return { client, state };
+  }
+
+  it("answers for whoever is signed in now, not whoever was signed in first", async () => {
+    const { client, state } = switchingClient({ "demo-user": true, "real-user": false });
+    const cache = createDemoStatusCache();
+    expect(await cache.get(client)).toBe(true);
+    state.userId = "real-user";
+    expect(await cache.get(client)).toBe(false);
+    state.userId = null;
+    expect(await cache.get(client)).toBe(false);
+  });
+
+  it("looks each user up only once", async () => {
+    const { client, state } = switchingClient({ "demo-user": true });
+    const cache = createDemoStatusCache();
+    await Promise.all([cache.get(client), cache.get(client), cache.get(client)]);
+    expect(state.profileReads).toBe(1);
   });
 });

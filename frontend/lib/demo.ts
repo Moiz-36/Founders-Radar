@@ -54,15 +54,54 @@ type DemoSessionResult = { ok: true } | { ok: false; status: 429 | 503 };
 
 // The "Try the demo" flow: the backend gets a one-time sign-in token from Supabase's admin API,
 // and `verify` exchanges it for a normal session cookie. No demo password exists anywhere.
+// A backend that doesn't answer within timeoutMs (e.g. a slow cold start) is given up on and
+// the request cancelled, so the visitor gets "try again" instead of a hung page.
 export async function startDemoSession(deps: {
   ip: string;
   limiter: ReturnType<typeof createIpLimiter>;
-  fetchToken: () => Promise<string | null>;
+  fetchToken: (signal: AbortSignal) => Promise<string | null>;
   verify: (tokenHash: string) => Promise<{ error: unknown }>;
+  timeoutMs?: number;
 }): Promise<DemoSessionResult> {
   if (!deps.limiter.allow(deps.ip)) return { ok: false, status: 429 };
-  const tokenHash = await deps.fetchToken().catch(() => null);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), deps.timeoutMs ?? 20_000);
+  const tokenHash = await deps
+    .fetchToken(controller.signal)
+    .catch(() => null)
+    .finally(() => clearTimeout(timer));
+  if (controller.signal.aborted) return { ok: false, status: 503 };
   if (!tokenHash) return { ok: false, status: 503 };
   const { error } = await deps.verify(tokenHash);
   return error ? { ok: false, status: 503 } : { ok: true };
+}
+
+interface SessionClient {
+  auth: { getSession: () => PromiseLike<{ data: { session: { user: { id: string } } | null } }> };
+}
+
+// Whether the signed-in user is the demo, remembered per user id. Keyed by user, not page load:
+// a visitor who leaves the demo and signs in to their own account without a full reload must
+// not keep seeing the demo banner and disabled buttons.
+export function createDemoStatusCache() {
+  const byUser = new Map<string, Promise<boolean>>();
+  return {
+    async get(client: unknown): Promise<boolean> {
+      const { data } = await (client as SessionClient).auth.getSession();
+      const userId = data.session?.user.id;
+      if (!userId) return false;
+      let status = byUser.get(userId);
+      if (!status) {
+        status = loadIsDemo(client).catch(() => {
+          byUser.delete(userId); // a failed lookup is retried next time
+          return false;
+        });
+        byUser.set(userId, status);
+      }
+      return status;
+    },
+    clear() {
+      byUser.clear();
+    },
+  };
 }

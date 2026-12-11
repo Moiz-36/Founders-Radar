@@ -11,6 +11,9 @@ import { pipelineHeaders } from "@/lib/pipelineFetch";
 // with redirects.
 const limiter = createIpLimiter(10, 60_000);
 
+// Room for a cold-starting backend (the token request itself gives up after 20s).
+export const maxDuration = 30;
+
 export async function POST(request: NextRequest) {
   const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
   const cookieStore = await cookies();
@@ -32,10 +35,10 @@ export async function POST(request: NextRequest) {
   const result = await startDemoSession({
     ip,
     limiter,
-    fetchToken: async () => {
+    fetchToken: async (signal) => {
       const base = process.env.PIPELINE_API_BASE_URL;
       if (!base) return null;
-      const res = await fetch(`${base}/demo/session`, { method: "POST", headers: pipelineHeaders(), body: "" });
+      const res = await fetch(`${base}/demo/session`, { method: "POST", headers: pipelineHeaders(), body: "", signal });
       if (!res.ok) return null;
       return ((await res.json()) as { token_hash?: string }).token_hash ?? null;
     },
