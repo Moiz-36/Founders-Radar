@@ -148,6 +148,19 @@ def missing_settings() -> list[str]:
     return [name for name in FEATURE_SETTINGS if not os.environ.get(name, "").strip()]
 
 
+def feature_enabled(name: str) -> bool:
+    """Switches for expensive steps (find.md #38), read on every use so a changed setting
+    takes effect on the next request: AUTO_FUNDING_LOOKUP and AUTO_PRICE_EXTRACTION (the
+    automatic steps after a run; the founder's own refresh buttons keep working) and
+    CHAT_ENABLED. On unless set to false/0/no/off."""
+    return os.environ.get(name, "true").strip().lower() not in ("false", "0", "no", "off")
+
+
+def _require_chat_enabled() -> None:
+    if not feature_enabled("CHAT_ENABLED"):
+        raise HTTPException(status_code=503, detail="Chat is turned off for now. Please try again later.")
+
+
 def _require_web_search() -> None:
     """Fails fast, before any paid LLM call, when the search key is missing."""
     if "TAVILY_API_KEY" in missing_settings():
@@ -240,14 +253,16 @@ def execute_claimed_run(company_id: uuid.UUID, run_id: uuid.UUID) -> dict:
     _finish_run(company_id, run_id, status)
     # After the run is marked finished, so the founder sees their report without waiting on
     # this; the Market section fills in a minute later.
-    try:
-        lookup_missing_funding(company_id)
-    except Exception:
-        logger.exception("Automatic funding lookup failed for target company %s", company_id)
-    try:
-        refresh_company_prices(company_id)
-    except Exception:
-        logger.exception("Automatic price extraction failed for target company %s", company_id)
+    if feature_enabled("AUTO_FUNDING_LOOKUP"):
+        try:
+            lookup_missing_funding(company_id)
+        except Exception:
+            logger.exception("Automatic funding lookup failed for target company %s", company_id)
+    if feature_enabled("AUTO_PRICE_EXTRACTION"):
+        try:
+            refresh_company_prices(company_id)
+        except Exception:
+            logger.exception("Automatic price extraction failed for target company %s", company_id)
     return {
         "target_company_id": str(company_id),
         "status": status,
@@ -429,7 +444,7 @@ def _process_source(session, source: Source) -> Signal | None:
     latest_snapshot = session.execute(
         select(Snapshot)
         .where(Snapshot.source_id == source.id)
-        .order_by(Snapshot.fetched_at.desc())
+        .order_by(Snapshot.fetched_at.desc(), Snapshot.id.desc())  # ties: find.md #32
         .limit(1)
     ).scalar_one_or_none()
 
@@ -602,9 +617,11 @@ def _refresh_funding(competitor_id: uuid.UUID, name: str, website: str | None) -
                     amount_usd=r.amount_usd, valuation_usd=r.valuation_usd, investors=r.investors,
                     source_url=r.source_url,
                 ))
-        # Only fill in a ticker the user hasn't set — never overwrite their choice.
-        if competitor.stock_ticker is None and profile.ticker:
+        # Fill in or correct a ticker the lookup itself set earlier; never overwrite one the
+        # founder set, and never clear one because a lookup came back empty (find.md #28).
+        if profile.ticker and (competitor.stock_ticker is None or competitor.ticker_auto):
             competitor.stock_ticker = profile.ticker
+            competitor.ticker_auto = True
         competitor.funding_checked_at = datetime.now(timezone.utc)
         ticker = competitor.stock_ticker
         session.commit()
@@ -629,15 +646,21 @@ def _lock_competitor_market_rows(session, competitor_id: uuid.UUID) -> None:
     session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"market:{competitor_id}"})
 
 
+FUNDING_RECHECK_AFTER = timedelta(days=30)
+
+
 def lookup_missing_funding(company_id: uuid.UUID) -> None:
-    """After a run, looks up funding/ticker for competitors that have never been checked, so
-    a new company's Market section is filled in without the founder having to ask. One
+    """After a run, looks up funding/ticker for competitors never checked, or not checked for
+    FUNDING_RECHECK_AFTER (new rounds get announced; find.md #27), so the Market section stays
+    filled in without the founder having to ask. One
     competitor at a time (each is a search + LLM call); one failure doesn't stop the rest,
     and a competitor that failed stays unchecked, so the next run tries it again."""
+    recheck_before = datetime.now(timezone.utc) - FUNDING_RECHECK_AFTER
     with SessionLocal() as session:
         unchecked = session.execute(
             select(Competitor.id, Competitor.name, Competitor.website).where(
-                Competitor.target_company_id == company_id, Competitor.funding_checked_at.is_(None)
+                Competitor.target_company_id == company_id,
+                or_(Competitor.funding_checked_at.is_(None), Competitor.funding_checked_at < recheck_before),
             )
         ).all()
     for competitor_id, name, website in unchecked:
@@ -676,20 +699,21 @@ def _latest_pricing_snapshots(competitor_id: uuid.UUID) -> list[tuple[uuid.UUID,
     plans haven't been extracted from that exact version yet."""
     pending = []
     with SessionLocal() as session:
-        source_ids = session.execute(
-            select(Source.id).where(Source.competitor_id == competitor_id, Source.source_type == "pricing")
-        ).scalars().all()
-        for source_id in source_ids:
+        sources = session.execute(
+            select(Source.id, Source.prices_checked_hash)
+            .where(Source.competitor_id == competitor_id, Source.source_type == "pricing")
+        ).all()
+        for source_id, checked_hash in sources:
             snapshot = session.execute(
                 select(Snapshot.content_hash, Snapshot.content)
                 .where(Snapshot.source_id == source_id)
-                .order_by(Snapshot.fetched_at.desc())
+                .order_by(Snapshot.fetched_at.desc(), Snapshot.id.desc())  # ties: find.md #32
                 .limit(1)
             ).first()
             if snapshot is None:
                 continue  # never fetched, or broken: old plans, if any, are kept
-            if _stored_price_hash(session, source_id) == snapshot.content_hash:
-                continue  # page unchanged since the last extraction
+            if snapshot.content_hash in (checked_hash, _stored_price_hash(session, source_id)):
+                continue  # page unchanged since it was last extracted (or found to list no plans)
             pending.append((source_id, snapshot.content_hash, snapshot.content))
     return pending
 
@@ -707,8 +731,12 @@ def _refresh_prices(competitor_id: uuid.UUID, name: str) -> int:
     for source_id, content_hash, content in _latest_pricing_snapshots(competitor_id):
         plans = extract_price_plans(name, content)
         if not plans:
-            # Nothing extracted: far more often a bad fetch or a failed AI call than a pricing
-            # page that really lists no plans. Keep what's stored (find.md #9).
+            # Nothing extracted: keep what's stored (find.md #9), and remember this page version
+            # so it isn't sent to the AI again until it changes (#26). An AI error raises
+            # instead, so it is retried next time.
+            with SessionLocal() as session:
+                session.execute(update(Source).where(Source.id == source_id).values(prices_checked_hash=content_hash))
+                session.commit()
             continue
         with SessionLocal() as session:
             if session.get(Competitor, competitor_id) is None:
@@ -901,6 +929,7 @@ def _stream_chat_answer(
 def chat_about_report(report_id: str, body: ChatRequest) -> StreamingResponse:
     """Report-scoped Q&A. The frontend's /api/chat route has already checked the caller can
     see this report (owner, invited, or public) before calling here."""
+    _require_chat_enabled()
     subject_id = _parse_uuid(report_id, "Report")
     session = SessionLocal()
     try:
@@ -934,6 +963,7 @@ def chat_about_report(report_id: str, body: ChatRequest) -> StreamingResponse:
 def chat_about_company(target_company_id: str, body: ChatRequest) -> StreamingResponse:
     """Company-wide Q&A. The frontend's /api/chat route has already checked the caller owns
     this company (target_companies RLS is owner-only) before calling here."""
+    _require_chat_enabled()
     subject_id = _parse_uuid(target_company_id, "Company")
     session = SessionLocal()
     try:

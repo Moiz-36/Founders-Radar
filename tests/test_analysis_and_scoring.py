@@ -95,7 +95,7 @@ def test_analyst_prompts_include_changed_regions_and_truncate(monkeypatch):
 
     monkeypatch.setattr(analyst, "complete_json", fake)
     analyze_change(_Source(), "old " * 5000, "new " * 5000, [], [("price $49", "price $59")])
-    assert "CHANGED REGIONS:\nOLD: price $49\nNEW: price $59" in captured["user"]
+    assert "CHANGED REGIONS:\n<untrusted_web_content>\nOLD: price $49\nNEW: price $59" in captured["user"]
     assert len(captured["user"]) < 15_000
 
     summarize_baseline(_Source(), "content " * 5000, [])

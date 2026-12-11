@@ -668,3 +668,125 @@ CREATE POLICY "own messages only" ON chat_messages
 -- an older run that finally ends can't overwrite a newer run's status.
 ALTER TABLE target_companies ADD COLUMN IF NOT EXISTS run_heartbeat_at TIMESTAMPTZ;
 ALTER TABLE target_companies ADD COLUMN IF NOT EXISTS run_id UUID;
+
+-- Market data upkeep (2026-12-11, find.md #26/#28).
+-- prices_checked_hash: the snapshot hash of a pricing page whose extraction found no plans,
+-- so the same page isn't sent to the AI again on every run. A changed page is tried again.
+ALTER TABLE sources ADD COLUMN IF NOT EXISTS prices_checked_hash TEXT;
+-- ticker_auto: the ticker was filled in by a funding lookup, not typed by the founder, so a
+-- later lookup may correct it. Any change a signed-in user makes through the app (the
+-- authenticated/anon API roles) marks it as theirs, and it's never replaced automatically.
+ALTER TABLE competitors ADD COLUMN IF NOT EXISTS ticker_auto BOOLEAN NOT NULL DEFAULT false;
+CREATE OR REPLACE FUNCTION mark_ticker_user_set() RETURNS trigger LANGUAGE plpgsql AS $fn$
+BEGIN
+    IF current_user IN ($$authenticated$$, $$anon$$) AND NEW.stock_ticker IS DISTINCT FROM OLD.stock_ticker THEN
+        NEW.ticker_auto := false;
+    END IF;
+    RETURN NEW;
+END
+$fn$;
+DROP TRIGGER IF EXISTS competitors_ticker_user_set ON competitors;
+CREATE TRIGGER competitors_ticker_user_set BEFORE UPDATE ON competitors
+    FOR EACH ROW EXECUTE FUNCTION mark_ticker_user_set();
+
+-- Audit trail and per-user limits (2026-12-11, find.md #25/#37).
+-- audit_events records who ran, shared or deleted what. Users can read their own rows and
+-- nothing else; nobody writes to it directly (no insert/update/delete policy), so a user can't
+-- erase their history or reset a limit. Rows come only from record_action() and the triggers
+-- below, which run as the table owner.
+CREATE TABLE IF NOT EXISTS audit_events (
+    id BIGSERIAL PRIMARY KEY,
+    user_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+    action TEXT NOT NULL,
+    subject_id UUID,
+    detail JSONB,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS audit_events_user_action_idx ON audit_events (user_id, action, created_at);
+ALTER TABLE audit_events ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "own events" ON audit_events;
+CREATE POLICY "own events" ON audit_events FOR SELECT USING (user_id = auth.uid());
+
+-- How many times per hour one user may start each expensive action (each is paid web search
+-- and/or AI calls). NULL = not a known action.
+CREATE OR REPLACE FUNCTION action_limit_per_hour(p_action TEXT) RETURNS INTEGER
+LANGUAGE sql IMMUTABLE AS $fn$
+    SELECT CASE p_action
+        WHEN $$discover_competitors$$ THEN 10
+        WHEN $$discover_sources$$ THEN 60
+        WHEN $$funding$$ THEN 60
+        WHEN $$prices$$ THEN 60
+        WHEN $$run$$ THEN 10
+    END
+$fn$;
+
+-- Called by the frontend's API routes before an expensive action: true (and the action is
+-- recorded) if the signed-in user is under the hourly limit, false otherwise.
+CREATE OR REPLACE FUNCTION record_action(p_action TEXT, p_subject UUID DEFAULT NULL) RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $fn$
+DECLARE
+    uid UUID := auth.uid();
+    max_per_hour INTEGER := action_limit_per_hour(p_action);
+    used INTEGER;
+BEGIN
+    IF max_per_hour IS NULL THEN
+        RAISE EXCEPTION USING MESSAGE = format($$unknown action %s$$, p_action);
+    END IF;
+    IF uid IS NULL THEN
+        RETURN false;
+    END IF;
+    -- Two requests at once must not both see "one left".
+    PERFORM pg_advisory_xact_lock(hashtext(uid::text || p_action));
+    SELECT count(*) INTO used FROM audit_events
+        WHERE user_id = uid AND action = p_action AND created_at > now() - make_interval(hours => 1);
+    IF used >= max_per_hour THEN
+        RETURN false;
+    END IF;
+    INSERT INTO audit_events (user_id, action, subject_id) VALUES (uid, p_action, p_subject);
+    RETURN true;
+END
+$fn$;
+
+CREATE OR REPLACE FUNCTION audit_report_share() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $fn$
+BEGIN
+    IF TG_OP = $$INSERT$$ THEN
+        INSERT INTO audit_events (user_id, action, subject_id, detail)
+            VALUES (auth.uid(), $$share_report$$, NEW.report_id, jsonb_build_object($$email$$, NEW.email));
+        RETURN NEW;
+    END IF;
+    INSERT INTO audit_events (user_id, action, subject_id, detail)
+        VALUES (auth.uid(), $$unshare_report$$, OLD.report_id, jsonb_build_object($$email$$, OLD.email));
+    RETURN OLD;
+END
+$fn$;
+DROP TRIGGER IF EXISTS report_shares_audit ON report_shares;
+CREATE TRIGGER report_shares_audit AFTER INSERT OR DELETE ON report_shares
+    FOR EACH ROW EXECUTE FUNCTION audit_report_share();
+
+CREATE OR REPLACE FUNCTION audit_report_visibility() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $fn$
+BEGIN
+    IF NEW.visibility IS DISTINCT FROM OLD.visibility THEN
+        INSERT INTO audit_events (user_id, action, subject_id, detail)
+            VALUES (auth.uid(), $$report_visibility$$, NEW.id,
+                    jsonb_build_object($$from$$, OLD.visibility, $$to$$, NEW.visibility));
+    END IF;
+    RETURN NEW;
+END
+$fn$;
+DROP TRIGGER IF EXISTS reports_visibility_audit ON reports;
+CREATE TRIGGER reports_visibility_audit AFTER UPDATE OF visibility ON reports
+    FOR EACH ROW EXECUTE FUNCTION audit_report_visibility();
+
+CREATE OR REPLACE FUNCTION audit_company_delete() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $fn$
+BEGIN
+    INSERT INTO audit_events (user_id, action, subject_id, detail)
+        VALUES (auth.uid(), $$delete_company$$, OLD.id, jsonb_build_object($$name$$, OLD.name));
+    RETURN OLD;
+END
+$fn$;
+DROP TRIGGER IF EXISTS target_companies_delete_audit ON target_companies;
+CREATE TRIGGER target_companies_delete_audit BEFORE DELETE ON target_companies
+    FOR EACH ROW EXECUTE FUNCTION audit_company_delete();

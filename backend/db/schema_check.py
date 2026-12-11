@@ -19,6 +19,8 @@ FRONTEND_ONLY_TABLES: dict[str, set[str]] = {
         "position", "created_at", "group_by", "competitor_ids", "size",
     },
     "report_shares": {"id", "report_id", "email", "invited_at"},
+    # Written by record_action() and audit triggers; the API routes' usage limits need it.
+    "audit_events": {"id", "user_id", "action", "subject_id", "detail", "created_at"},
 }
 
 

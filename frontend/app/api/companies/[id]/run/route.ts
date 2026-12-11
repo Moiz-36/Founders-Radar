@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { pipelineHeaders } from "@/lib/pipelineFetch";
+import { limitAction } from "@/lib/actionLimit";
 import { createClient } from "@/lib/supabase/server";
 
 // Starts a pipeline run for one company. The pipeline's own endpoint has no per-user auth, so
@@ -25,6 +26,9 @@ export async function POST(_request: NextRequest, { params }: { params: Promise<
       { status: 503 }
     );
   }
+
+  const limited = await limitAction(supabase, "run", id);
+  if (limited) return limited;
 
   let response: Response;
   try {

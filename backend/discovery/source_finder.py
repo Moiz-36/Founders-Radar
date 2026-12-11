@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from urllib.parse import urlparse
 
 from backend.discovery.search import web_search
-from backend.llm import complete_json
+from backend.llm import UNTRUSTED_RULE, complete_json, untrusted
 
 # One search query per scraped source type. "news" and "community" are intentionally
 # excluded — their `url` is a search term (the competitor's name), not a page to search for.
@@ -38,6 +38,8 @@ posting source may legitimately be on an external site (Greenhouse, Lever, Ashby
 instead of the company's own domain — that's normal and still a good match. A review source \
 should be the competitor's actual profile page on a review site (G2, Capterra, or \
 Trustpilot), not a blog post or roundup article that merely mentions reviews.
+
+""" + UNTRUSTED_RULE + """
 
 Respond with ONLY a JSON object with this exact shape:
 {
@@ -77,7 +79,7 @@ def find_sources(competitor_name: str, website: str | None = None) -> list[Sourc
         include_domains = [domain] if domain and source_type in RESTRICT_TO_OWN_DOMAIN else None
         results = web_search(query, count=5, include_domains=include_domains)
         results_text = "\n".join(f"  - {r.title} ({r.url}): {r.description}" for r in results) or "  (no results)"
-        results_blocks.append(f"{source_type.upper()} search results:\n{results_text}")
+        results_blocks.append(f"{source_type.upper()} search results:\n{untrusted(results_text)}")
 
     parsed = complete_json(SYSTEM_PROMPT, f"{context_line}\n\n" + "\n\n".join(results_blocks), max_tokens=1024)
     candidates = [

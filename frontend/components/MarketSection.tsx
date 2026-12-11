@@ -125,6 +125,8 @@ export function MarketSection({
   const [stockLoadFailed, setStockLoadFailed] = useState(false);
   const [refreshing, setRefreshing] = useState<{ done: number; total: number } | null>(null);
   const [refreshErrors, setRefreshErrors] = useState<string[]>([]);
+  // Set when the hourly limit on lookups is reached (the route answers 429): no point trying the rest.
+  const [limitNote, setLimitNote] = useState<string | null>(null);
 
   const tickerKey = competitors.map((c) => `${c.id}:${c.stock_ticker ?? ""}`).join(",");
   const hasTickers = competitors.some((c) => c.stock_ticker);
@@ -153,6 +155,7 @@ export function MarketSection({
   async function refreshFunding() {
     const targets = competitors;
     setRefreshErrors([]);
+    setLimitNote(null);
     setRefreshing({ done: 0, total: targets.length });
     const failed: string[] = [];
     // One request per competitor, sequentially: each is a web search + LLM call, and running
@@ -160,6 +163,10 @@ export function MarketSection({
     for (const [i, competitor] of targets.entries()) {
       try {
         const res = await fetch(`/api/competitors/${competitor.id}/funding`, { method: "POST" });
+        if (res.status === 429) {
+          setLimitNote((await res.json().catch(() => ({}))).error ?? "Too many lookups this hour. Try again later.");
+          break;
+        }
         if (!res.ok) failed.push(competitor.name);
       } catch {
         failed.push(competitor.name);
@@ -263,6 +270,7 @@ export function MarketSection({
           </button>
         </div>
 
+        {limitNote && <p className="mt-2 text-xs text-critical dark:text-critical-dark">{limitNote}</p>}
         {refreshErrors.length > 0 && (
           <p className="mb-3 text-xs text-critical dark:text-critical-dark">
             Lookup failed for {refreshErrors.join(", ")} — try again later.

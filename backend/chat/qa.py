@@ -13,7 +13,7 @@ The Groq client itself lives in backend/llm.py, shared with every other LLM call
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-from backend.llm import stream_text
+from backend.llm import UNTRUSTED_RULE, stream_text, untrusted
 
 MAX_CONTENT_CHARS = 800  # per snapshot side — kept tight to control tokens/cost per message
 # Hard ceiling on the report-scope signals block (see build_report_system_prompt) — roughly
@@ -44,6 +44,8 @@ competitor or source, name it.
 
 {style_instructions}
 
+{untrusted_rule}
+
 REPORT: "{headline}" ({week_start} to {week_end})
 
 EXECUTIVE SUMMARY:
@@ -60,6 +62,8 @@ The information below is not exhaustive — it's the most recent activity plus w
 matches the founder's question, not a complete history.
 
 {style_instructions}
+
+{untrusted_rule}
 
 COMPETITORS TRACKED:
 {competitors_block}
@@ -125,9 +129,9 @@ def _format_signal(i: int, s: SignalContext) -> str:
         old = (s.old_content or "")[:MAX_CONTENT_CHARS]
         new = (s.new_content or "")[:MAX_CONTENT_CHARS]
         if old:
-            lines.append(f"Old content excerpt: {old}")
+            lines.append(f"Old content excerpt: {untrusted(old)}")
         if new:
-            lines.append(f"New content excerpt: {new}")
+            lines.append(f"New content excerpt: {untrusted(new)}")
     return "\n".join(lines)
 
 
@@ -153,6 +157,7 @@ def build_report_system_prompt(
         )
     return REPORT_SYSTEM_PROMPT_TEMPLATE.format(
         style_instructions=STYLE_INSTRUCTIONS,
+        untrusted_rule=UNTRUSTED_RULE,
         headline=headline or "(untitled report)",
         week_start=week_start,
         week_end=week_end,
@@ -172,7 +177,7 @@ def _format_snapshot(i: int, s: SnapshotContext) -> str:
     return (
         f"[{i}] {s.competitor_name} — {s.source_type} — fetched {s.fetched_at}\n"
         f"Source: {s.source_url}\n"
-        f"Content: {content}"
+        f"Content: {untrusted(content)}"
     )
 
 
@@ -191,6 +196,7 @@ def build_company_system_prompt(
     )
     return COMPANY_SYSTEM_PROMPT_TEMPLATE.format(
         style_instructions=STYLE_INSTRUCTIONS,
+        untrusted_rule=UNTRUSTED_RULE,
         company_name=company_name,
         competitors_block=competitors_block,
         recent_signals_block=recent_signals_block,

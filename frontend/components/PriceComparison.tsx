@@ -63,6 +63,7 @@ export function PriceComparison({
   const [selected, setSelected] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState<{ done: number; total: number } | null>(null);
   const [refreshFailed, setRefreshFailed] = useState<string[]>([]);
+  const [limitNote, setLimitNote] = useState<string | null>(null);
 
   const competitorKey = competitors.map((c) => c.id).join(",");
 
@@ -91,11 +92,17 @@ export function PriceComparison({
 
   async function refresh() {
     setRefreshFailed([]);
+    setLimitNote(null);
     const failed: string[] = [];
     for (const [i, c] of competitors.entries()) {
       setRefreshing({ done: i, total: competitors.length });
       try {
         const res = await fetch(`/api/competitors/${c.id}/prices`, { method: "POST" });
+        if (res.status === 429) {
+          // Hourly limit reached (find.md #25): say so once rather than listing every competitor.
+          setLimitNote((await res.json().catch(() => ({}))).error ?? "Too many refreshes this hour. Try again later.");
+          break;
+        }
         if (!res.ok) failed.push(c.name);
       } catch {
         failed.push(c.name);
@@ -160,6 +167,7 @@ export function PriceComparison({
         </div>
       </div>
 
+      {limitNote && <p className="mb-2 text-xs text-critical dark:text-critical-dark">{limitNote}</p>}
       {refreshFailed.length > 0 && (
         <p className="mb-2 text-xs text-critical dark:text-critical-dark">
           Couldn&apos;t read prices for {refreshFailed.join(", ")} — try again later.

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { pipelineErrorResponse, pipelineHeaders } from "@/lib/pipelineFetch";
+import { limitAction } from "@/lib/actionLimit";
 import { createClient } from "@/lib/supabase/server";
 
 // One LLM call per changed pricing page — usually well under this.
@@ -20,6 +21,9 @@ export async function POST(_request: NextRequest, { params }: { params: Promise<
   if (!pipelineBaseUrl) {
     return NextResponse.json({ error: "PIPELINE_API_BASE_URL is not configured" }, { status: 503 });
   }
+
+  const limited = await limitAction(supabase, "prices", id);
+  if (limited) return limited;
 
   try {
     const response = await fetch(`${pipelineBaseUrl}/market/competitors/${id}/prices`, {

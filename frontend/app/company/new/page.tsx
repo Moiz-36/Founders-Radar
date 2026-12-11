@@ -2,10 +2,11 @@
 
 import { Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useState, type SubmitEvent } from "react";
+import { useEffect, useState, type SubmitEvent } from "react";
 import { Nav } from "@/components/Nav";
 import { Badge } from "@/components/ui/Badge";
 import {
+  claimDraftFor,
   CompetitorDraft,
   SourceDraft,
   discoverSourcesFor,
@@ -41,6 +42,14 @@ function emptyCompetitor(): CompetitorDraft {
 }
 
 export default function NewCompanyPage() {
+  // The draft is kept per signed-in user: someone else's leftover draft in this tab is dropped.
+  useEffect(() => {
+    createClient()
+      .auth.getUser()
+      .then(({ data: { user } }) => {
+        if (user) claimDraftFor(user.id);
+      });
+  }, []);
   const router = useRouter();
   // The form state lives in lib/newCompanyDraft.ts, not here, so it (and a running
   // discovery) survives leaving this page and coming back.

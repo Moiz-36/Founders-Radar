@@ -5,6 +5,7 @@ import { useState } from "react";
 import { WidgetCard } from "@/components/WidgetCard";
 import { createClient } from "@/lib/supabase/client";
 import { DashboardWidget, SourceType, WidgetDisplay, WidgetGroupBy, WidgetSize } from "@/lib/types";
+import { isWidgetSize, widgetSizeOrDefault } from "@/lib/widgetSize";
 import { SOURCE_TYPE_LABELS } from "@/lib/widgetData";
 
 const SOURCE_TYPES = Object.keys(SOURCE_TYPE_LABELS) as SourceType[];
@@ -133,9 +134,17 @@ export function DashboardBuilder({
   }
 
   async function handleResize(id: string, size: WidgetSize) {
+    if (!isWidgetSize(size)) {
+      setError("That widget size isn't available.");
+      return;
+    }
+    const previous = widgets.find((w) => w.id === id)?.size;
     setWidgets((prev) => prev.map((w) => (w.id === id ? { ...w, size } : w)));
     const { error: updateError } = await createClient().from("dashboard_widgets").update({ size }).eq("id", id);
-    if (updateError) setError(updateError.message);
+    if (updateError) {
+      setError(updateError.message);
+      setWidgets((prev) => prev.map((w) => (w.id === id ? { ...w, size: widgetSizeOrDefault(previous) } : w)));
+    }
   }
 
   function toggleCompetitor(id: string) {
@@ -365,7 +374,7 @@ export function DashboardBuilder({
       ) : (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {widgets.map((w) => (
-            <div key={w.id} className={SIZE_SPAN[w.size ?? "medium"]}>
+            <div key={w.id} className={SIZE_SPAN[widgetSizeOrDefault(w.size)]}>
             <WidgetCard
               widget={w}
               title={widgetTitle(w)}

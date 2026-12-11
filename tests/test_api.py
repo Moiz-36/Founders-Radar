@@ -421,3 +421,48 @@ def test_scheduled_entrypoint(session, company, fake_llm, monkeypatch):
     assert status == 200 and body == {"results": []}  # just checked, so nothing is due
     body, status = entry.run_weekly_pipeline(None)
     assert status == 200
+
+
+def test_pdf_browser_cannot_reach_the_network(session, report_id, monkeypatch):
+    # find.md #24: report text comes from an AI reading third-party pages. Even if markup ever
+    # slipped through, the PDF's Chromium must not fetch anything from the network.
+    pytest.importorskip("playwright")
+    import http.server
+
+    from backend.report import pdf_renderer
+
+    hits = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 - http.server's naming
+            hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}"
+    monkeypatch.setattr(pdf_renderer, "render_report_html",
+                        lambda *a: f'<html><body><img src="{url}/tracker.png"><p>hi</p></body></html>')
+    try:
+        pdf = pdf_renderer.render_report_pdf(session, session.get(Report, report_id))
+    except Exception as exc:
+        if "Executable doesn't exist" in str(exc):
+            pytest.skip("Playwright Chromium not installed")
+        raise
+    finally:
+        server.shutdown()
+    assert pdf.startswith(b"%PDF")
+    assert hits == []
+
+
+def test_chat_can_be_switched_off(report_id, company, fake_chat, asker, monkeypatch):
+    # find.md #38
+    monkeypatch.setenv("CHAT_ENABLED", "false")
+    for path in (f"/chat/report/{report_id}", f"/chat/company/{company}"):
+        response = client.post(path, json={"question": "hi", "user_id": str(asker)})
+        assert response.status_code == 503
+        assert "turned off" in response.json()["detail"]

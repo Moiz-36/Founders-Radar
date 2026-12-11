@@ -3,7 +3,7 @@ endpoints, and funding_rounds RLS."""
 
 import threading
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -188,7 +188,7 @@ def test_funding_refresh_never_overwrites_a_user_ticker(session, company, monkey
 
 def test_lookup_missing_funding_checks_only_unchecked_and_survives_failures(session, company, monkeypatch):
     already = competitor(session, "Broken Co")
-    already.funding_checked_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    already.funding_checked_at = datetime.now(timezone.utc)  # checked recently
     session.commit()
     looked_up = []
 
@@ -406,7 +406,8 @@ def test_concurrent_price_refreshes_store_one_set_of_plans(session, company, mon
                 pricing.PricePlan("Team", 30, "USD", "month", 30, "seat")]
 
     monkeypatch.setattr(main, "extract_price_plans", fake)
-    assert run_twice_at_once(lambda: main.refresh_competitor_prices(str(private.id))) == []
+    private_id = str(private.id)  # read once: two threads must not reload it through the test's session
+    assert run_twice_at_once(lambda: main.refresh_competitor_prices(private_id)) == []
     session.expire_all()
     assert sorted(session.execute(select(PricePlanRow.plan)).scalars().all()) == ["Pro", "Team"]
 
@@ -423,7 +424,8 @@ def test_concurrent_funding_refreshes_store_one_set_of_rounds(session, company, 
             funding.FundingRound("Series A", date(2023, 1, 1), 5e6, None, None, "https://x/2")])
 
     monkeypatch.setattr(main, "find_funding", fake)
-    assert run_twice_at_once(lambda: main.refresh_competitor_funding(str(private.id))) == []
+    private_id = str(private.id)  # read once: two threads must not reload it through the test's session
+    assert run_twice_at_once(lambda: main.refresh_competitor_funding(private_id)) == []
     session.expire_all()
     assert sorted(session.execute(select(FundingRoundRow.round)).scalars().all()) == ["Seed", "Series A"]
 
@@ -557,3 +559,142 @@ def test_price_refresh_of_a_competitor_deleted_meanwhile_is_404(session, company
     monkeypatch.setattr(main, "extract_price_plans", delete_competitor_during(
         db_conn, private.id, [pricing.PricePlan("Pro", 10, "USD", "month", 10, None)]))
     assert client.post(f"/market/competitors/{private.id}/prices").status_code == 404
+
+
+def test_latest_snapshot_is_deterministic_when_two_share_a_timestamp(session, company):
+    # find.md #32: ordering by fetched_at alone let a tie pick either snapshot.
+    private = competitor(session, "Private Co")
+    source = Source(competitor_id=private.id, source_type="pricing", url="https://p.co/pricing")
+    session.add(source)
+    session.flush()
+    at = datetime(2030, 1, 1, tzinfo=timezone.utc)
+    high, low = uuid.UUID(int=2**128 - 1), uuid.UUID(int=1)
+    for order in ((high, low), (low, high)):  # whichever order they were written in
+        session.execute(Snapshot.__table__.delete().where(Snapshot.source_id == source.id))
+        for snapshot_id in order:
+            session.add(Snapshot(id=snapshot_id, source_id=source.id, content="x",
+                                 content_hash="h-high" if snapshot_id == high else "h-low", fetched_at=at))
+            session.flush()
+        session.commit()
+        assert [h for _, h, _ in main._latest_pricing_snapshots(private.id)] == ["h-high"]
+
+
+# --- find.md #26: a pricing page with no plans isn't sent to the AI again ---------------------
+
+
+def test_a_pricing_page_with_no_plans_is_not_re_extracted_until_it_changes(session, company, monkeypatch):
+    private = competitor(session, "Private Co")
+    source = Source(competitor_id=private.id, source_type="pricing", url="https://p.co/pricing")
+    session.add(source)
+    session.flush()
+    session.add(Snapshot(source_id=source.id, content="talk to sales", content_hash="h1"))
+    session.commit()
+    calls = []
+    monkeypatch.setattr(main, "extract_price_plans", lambda name, text: calls.append(text) or [])
+
+    main.refresh_company_prices(company)
+    main.refresh_company_prices(company)
+    assert calls == ["talk to sales"]
+
+    session.add(Snapshot(source_id=source.id, content="pro $9", content_hash="h2",
+                         fetched_at=datetime(2030, 1, 1, tzinfo=timezone.utc)))
+    session.commit()
+    main.refresh_company_prices(company)
+    assert calls == ["talk to sales", "pro $9"]
+
+
+def test_a_failed_extraction_is_retried_next_time(session, company, monkeypatch):
+    # Only a real "found nothing" is remembered; an AI error must not be.
+    private = competitor(session, "Private Co")
+    source = Source(competitor_id=private.id, source_type="pricing", url="https://p.co/pricing")
+    session.add(source)
+    session.flush()
+    session.add(Snapshot(source_id=source.id, content="pro $9", content_hash="h1"))
+    session.commit()
+    calls = []
+
+    def flaky(name, text):
+        calls.append(text)
+        if len(calls) == 1:
+            raise RuntimeError("llm down")
+        return []
+
+    monkeypatch.setattr(main, "extract_price_plans", flaky)
+    main.refresh_company_prices(company)
+    main.refresh_company_prices(company)
+    assert len(calls) == 2
+
+
+# --- find.md #27: funding is checked again after a while ----------------------------------------
+
+
+def test_funding_is_rechecked_after_30_days(session, company, monkeypatch):
+    now = datetime.now(timezone.utc)
+    stale, fresh, today = (competitor(session, n) for n in ("Private Co", "Public Co", "Broken Co"))
+    stale.funding_checked_at = now - main.FUNDING_RECHECK_AFTER - timedelta(days=1)
+    fresh.funding_checked_at = now - timedelta(days=1)
+    today.funding_checked_at = now
+    session.commit()
+    looked_up = []
+    monkeypatch.setattr(main, "find_funding", lambda name, website: looked_up.append(name) or funding.FundingProfile(None, []))
+    main.lookup_missing_funding(company)
+    assert looked_up == ["Private Co"]
+
+
+# --- find.md #28: a ticker filled in automatically can be corrected automatically --------------
+
+
+def test_an_automatic_ticker_is_corrected_by_a_later_lookup(session, company, monkeypatch):
+    private = competitor(session, "Private Co")
+    session.rollback()
+    for ticker in ("WRONG", "RIGHT"):
+        monkeypatch.setattr(main, "find_funding", lambda name, website, t=ticker: funding.FundingProfile(t, []))
+        client.post(f"/market/competitors/{private.id}/funding")
+    assert competitor(session, "Private Co").stock_ticker == "RIGHT"
+
+    # A lookup that finds no ticker (a search glitch) doesn't erase it.
+    monkeypatch.setattr(main, "find_funding", lambda name, website: funding.FundingProfile(None, []))
+    client.post(f"/market/competitors/{private.id}/funding")
+    assert competitor(session, "Private Co").stock_ticker == "RIGHT"
+
+
+def test_a_ticker_the_user_typed_is_never_replaced(session, db_conn, make_user, monkeypatch):
+    owner = make_user()
+    company_id, competitor_id = uuid.uuid4(), uuid.uuid4()
+    db_conn.execute("INSERT INTO target_companies (id, name, owner_id) VALUES (%s, 'A', %s)", (company_id, owner))
+    db_conn.execute("INSERT INTO competitors (id, target_company_id, name) VALUES (%s, %s, 'C')", (competitor_id, company_id))
+    monkeypatch.setattr(main, "find_funding", lambda name, website: funding.FundingProfile("AUTO", []))
+    client.post(f"/market/competitors/{competitor_id}/funding")
+    with as_user(db_conn, owner):  # the founder corrects it in the app
+        db_conn.execute("UPDATE competitors SET stock_ticker = 'MINE' WHERE id = %s", (competitor_id,))
+    monkeypatch.setattr(main, "find_funding", lambda name, website: funding.FundingProfile("OTHER", []))
+    client.post(f"/market/competitors/{competitor_id}/funding")
+    assert db_conn.execute("SELECT stock_ticker FROM competitors WHERE id = %s", (competitor_id,)).fetchone()[0] == "MINE"
+
+
+def test_plans_near_the_bottom_of_a_long_pricing_page_are_kept(monkeypatch):
+    # find.md #29: everything after the first 9,000 characters used to be dropped.
+    filler = "feature comparison row. " * 500  # ~12,000 characters
+    page = f"starter $9 per month. {filler} enterprise $99 per month."
+    seen = []
+
+    def fake(system, user, max_tokens=2048):
+        seen.append(user)
+        plans = []
+        if "starter $9" in user:
+            plans.append({"plan": "Starter", "price": 9, "currency": "USD", "billing_period": "month"})
+        if "enterprise $99" in user:
+            plans.append({"plan": "Enterprise", "price": 99, "currency": "USD", "billing_period": "month"})
+        return {"plans": plans}
+
+    monkeypatch.setattr(pricing, "complete_json", fake)
+    plans = pricing.extract_price_plans("Acme", page)
+    assert [p.plan for p in plans] == ["Starter", "Enterprise"]
+    assert all(len(u) < pricing.MAX_PAGE_CHARS + 500 for u in seen)  # each prompt stays bounded
+
+
+def test_a_short_pricing_page_is_one_ai_call(monkeypatch):
+    calls = []
+    monkeypatch.setattr(pricing, "complete_json", lambda s, u, max_tokens=2048: calls.append(u) or {"plans": []})
+    pricing.extract_price_plans("Acme", "pro $10 per month")
+    assert len(calls) == 1

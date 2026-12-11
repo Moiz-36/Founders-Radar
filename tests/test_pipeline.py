@@ -281,3 +281,17 @@ def test_scheduled_pass_respects_time_budget(make_company, fake_web, fake_llm, m
     make_company(name="A", sources={"CA": [("general", "https://a.example")]})
     monkeypatch.setattr(main, "SCHEDULED_TIME_BUDGET_SECONDS", -1)
     assert main.run_pipeline_for_all_active_companies() == []
+
+
+@pytest.mark.parametrize(("flag", "step"), [("AUTO_FUNDING_LOOKUP", "lookup_missing_funding"),
+                                            ("AUTO_PRICE_EXTRACTION", "refresh_company_prices")])
+def test_automatic_market_steps_can_be_switched_off(company, fake_web, fake_llm, monkeypatch, flag, step):
+    # find.md #38: turn off an expensive step with an environment setting, no code change.
+    calls = []
+    monkeypatch.setattr(main, step, lambda company_id: calls.append(company_id))
+    main.execute_claimed_run(company, main.claim_run(company))
+    assert calls == [company]  # on by default
+
+    monkeypatch.setenv(flag, "false")
+    main.execute_claimed_run(company, main.claim_run(company))
+    assert calls == [company]

@@ -102,7 +102,8 @@ export default async function CompanyDetailPage({ params }: { params: Promise<{ 
       .from("snapshots")
       .select("id,source_id,content,fetched_at")
       .in("source_id", allSourceIds)
-      .order("fetched_at", { ascending: false });
+      .order("fetched_at", { ascending: false })
+      .order("id", { ascending: false });
 
     for (const snapshot of (snapshots ?? []) as Snapshot[]) {
       if (!latestSnapshotBySource[snapshot.source_id]) {

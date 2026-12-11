@@ -47,6 +47,7 @@
       <strong>{{ card.competitor_name }} — {{ card.source_type | replace('_', ' ') | title }}</strong>
       <span>
         {% if card.is_baseline %}<span class="baseline-badge">baseline</span>{% endif %}
+        {% if card.validated is sameas false %}<span class="baseline-badge" title="Some details could not be matched to the page text">Unverified</span>{% endif %}
         <span class="priority priority-{{ card.priority }}">{{ card.priority }}</span>
       </span>
     </div>

@@ -44,3 +44,13 @@ def test_health_and_startup_report_schema_problems(monkeypatch, caplog):
     assert body == {"status": "ok", "schema_problems": ["missing column price_plans.brand_new_column"]}
     assert any("infra/sql/schema.sql" in r.getMessage() and "brand_new_column" in r.getMessage()
                for r in caplog.records if r.levelname == "WARNING")
+
+
+def test_tables_only_the_frontend_uses_are_checked_too():
+    # The API routes' usage limits need audit_events (find.md #25/#37); new columns the backend
+    # reads need to be there before it starts.
+    from backend.db.schema_check import expected_schema
+
+    expected = expected_schema()
+    assert {"user_id", "action", "subject_id", "created_at"} <= expected["audit_events"]
+    assert "ticker_auto" in expected["competitors"] and "prices_checked_hash" in expected["sources"]

@@ -101,7 +101,7 @@ socket.socket.connect = _guarded_connect
 # --- Fixtures ------------------------------------------------------------------------------
 
 TABLES = (
-    "chat_messages, report_shares, dashboard_widgets, reports, signals, snapshots, sources, "
+    "audit_events, chat_messages, report_shares, dashboard_widgets, reports, signals, snapshots, sources, "
     "competitors, target_companies, profiles, auth.users"
 )
 

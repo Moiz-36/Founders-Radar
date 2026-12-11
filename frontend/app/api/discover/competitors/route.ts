@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { pipelineErrorResponse, pipelineHeaders } from "@/lib/pipelineFetch";
+import { limitAction } from "@/lib/actionLimit";
 import { createClient } from "@/lib/supabase/server";
 
 // Server-side only, same reasoning as app/api/companies/[id]/run: the pipeline's discovery
@@ -19,6 +20,9 @@ export async function POST(request: NextRequest) {
   if (!pipelineBaseUrl) {
     return NextResponse.json({ error: "PIPELINE_API_BASE_URL is not configured" }, { status: 503 });
   }
+
+  const limited = await limitAction(supabase, "discover_competitors");
+  if (limited) return limited;
 
   const body = await request.json();
 

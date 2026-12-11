@@ -175,3 +175,32 @@ def test_stream_answer_sends_trimmed_history(monkeypatch):
     assert captured["m"][0] == {"role": "system", "content": "SYS"}
     assert captured["m"][-1] == {"role": "user", "content": "Q?"}
     assert len(captured["m"]) == 1 + qa.HISTORY_TURNS_KEPT * 2 + 1
+
+
+# --- find.md #23: ungrounded claims don't reach a report as fact ----------------------------
+
+from backend.report import assembler  # noqa: E402
+
+
+def _card(what_changed, validated):
+    return assembler.SignalCard(
+        source_type="pricing", competitor_name="Rival", what_changed=what_changed, why_it_matters="m",
+        suggested_response=None, priority="high", source_url="https://r.co", is_baseline=False,
+        diff_html=None, diff_truncated=False, validated=validated,
+    )
+
+
+def test_unverified_claims_stay_out_of_the_executive_summary(monkeypatch):
+    prompts = []
+    monkeypatch.setattr(assembler, "complete_json",
+                        lambda s, u, max_tokens=1024: prompts.append(u) or {"headline": "h", "executive_summary": "s"})
+    assembler.generate_headline_and_summary([_card("pro now $12", True), _card("prices cut 90%", False)])
+    assert "pro now $12" in prompts[0]
+    assert "prices cut 90%" not in prompts[0]
+
+
+def test_pdf_marks_unverified_claims():
+    report = types.SimpleNamespace(headline="h", executive_summary="s", target_company=types.SimpleNamespace(name="A"),
+                                   week_start=date(2026, 1, 1), week_end=date(2026, 1, 8))
+    assert "Unverified" in render_report_html(report, [_card("prices cut 90%", False)], {})
+    assert "Unverified" not in render_report_html(report, [_card("pro now $12", True)], {})

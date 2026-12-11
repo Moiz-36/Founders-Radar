@@ -23,6 +23,11 @@ export function SignalCard({ signal, diff }: { signal: Signal; diff?: WordDiff |
         </strong>
         <span className="flex items-center gap-1.5">
           {signal.is_baseline && <Badge tone="secondary">baseline</Badge>}
+          {signal.validated === false && (
+            <span title="Some details could not be matched to the page text, so treat them with care">
+              <Badge tone="secondary">Unverified</Badge>
+            </span>
+          )}
           <Badge tone={PRIORITY_TONE[priority]}>{priority}</Badge>
         </span>
       </div>

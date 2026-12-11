@@ -112,3 +112,49 @@ describe("add-company draft", () => {
     expect(old.id.length).toBeGreaterThan(0);
   });
 });
+
+describe("draft belongs to one signed-in user (find.md #30)", () => {
+  beforeEach(() => window.sessionStorage.clear());
+
+  it("is cleared when a different user opens the page in the same tab", async () => {
+    let m = await freshDraftModule();
+    m.claimDraftFor("user-a");
+    m.updateDraft({ companyName: "Secret Co" });
+
+    m = await freshDraftModule(); // e.g. after a reload, now signed in as someone else
+    m.claimDraftFor("user-b");
+    expect(m.getDraftSnapshot().companyName).toBe("");
+  });
+
+  it("is kept for the same user", async () => {
+    let m = await freshDraftModule();
+    m.claimDraftFor("user-a");
+    m.updateDraft({ companyName: "Mine" });
+
+    m = await freshDraftModule();
+    m.claimDraftFor("user-a");
+    expect(m.getDraftSnapshot().companyName).toBe("Mine");
+  });
+});
+
+describe("an expired login during discovery (find.md #31)", () => {
+  beforeEach(() => window.sessionStorage.clear());
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("asks to log in again instead of a generic failure", async () => {
+    const m = await freshDraftModule();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "Not authenticated" }), { status: 401 })));
+    m.updateDraft({ companyName: "Acme" });
+    await m.runDiscovery();
+    expect(m.getDraftSnapshot().error).toMatch(/log in again/i);
+  });
+
+  it("says so when a source lookup hits it too", async () => {
+    const m = await freshDraftModule();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 401 })));
+    m.updateDraft({ competitors: [m.newCompetitorDraft({ id: "c1", name: "Rival" })] });
+    await m.discoverSourcesFor("c1");
+    expect(m.getDraftSnapshot().competitors[0].sourcesStatus).toBe("failed");
+    expect(m.getDraftSnapshot().error).toMatch(/log in again/i);
+  });
+});

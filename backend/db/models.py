@@ -63,6 +63,9 @@ class Competitor(Base):
     # user, or suggested by the funding lookup), and when funding was last looked up.
     stock_ticker: Mapped[str | None] = mapped_column(String)
     funding_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # True when a funding lookup filled in stock_ticker (a later lookup may correct it); a
+    # ticker the founder set is never replaced. See infra/sql/schema.sql (find.md #28).
+    ticker_auto: Mapped[bool] = mapped_column(default=False)
 
     target_company: Mapped["TargetCompany"] = relationship(back_populates="competitors")
     sources: Mapped[list["Source"]] = relationship(back_populates="competitor")
@@ -115,6 +118,8 @@ class Source(Base):
     url: Mapped[str] = mapped_column(String, nullable=False)
     last_content_hash: Mapped[str | None] = mapped_column(String)
     last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Hash of the pricing-page snapshot whose extraction found no plans (find.md #26).
+    prices_checked_hash: Mapped[str | None] = mapped_column(String)
     # active: last collect() succeeded (or hasn't run yet). broken: last collect() raised
     # (robots.txt disallow, exhausted retries, an LLM error, etc.) — surfaced in the dashboard
     # instead of only appearing in pipeline logs. needs_review: allowed by the schema but not

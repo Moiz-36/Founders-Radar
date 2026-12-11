@@ -63,6 +63,10 @@ def render_report_pdf(session: Session, report: Report) -> bytes:
 
         with chromium() as browser:  # one browser at a time: see backend/browser.py
             page = browser.new_page()
+            # The page and its chart images are local files; anything else (a tracking pixel
+            # or remote script from scraped text that slipped past escaping) is refused.
+            page.route("**/*", lambda route: route.continue_() if route.request.url.startswith("file:")
+                       else route.abort())
             page.goto(html_path.resolve().as_uri(), wait_until="networkidle")
             page.pdf(path=str(pdf_path), format="A4", print_background=True)
 

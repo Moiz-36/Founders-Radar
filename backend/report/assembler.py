@@ -34,6 +34,9 @@ class SignalCard:
     is_baseline: bool
     diff_html: str | None
     diff_truncated: bool
+    # False when the claim failed the grounding check (backend/analysis/validator.py): shown
+    # as "Unverified" and kept out of the executive summary (find.md #23).
+    validated: bool = True
 
 
 def build_signal_cards(signals: list[Signal]) -> list[SignalCard]:
@@ -62,6 +65,7 @@ def build_signal_cards(signals: list[Signal]) -> list[SignalCard]:
                 is_baseline=signal.is_baseline,
                 diff_html=diff_html,
                 diff_truncated=diff_truncated,
+                validated=signal.validated,
             )
         )
     # Highest priority first for the founder's scan order.
@@ -75,6 +79,7 @@ def generate_headline_and_summary(cards: list[SignalCard]) -> tuple[str, str]:
         f"- [{'BASELINE' if c.is_baseline else 'CHANGE'}] [{c.priority.upper()}] "
         f"{c.competitor_name} ({c.source_type}): {c.what_changed}"
         for c in cards
+        if c.validated  # an ungrounded claim must not become the report's headline
     )
     parsed = complete_json(SUMMARY_SYSTEM_PROMPT, signals_block or "(no signals this period)", max_tokens=1024)
     return str(parsed["headline"]), str(parsed["executive_summary"])

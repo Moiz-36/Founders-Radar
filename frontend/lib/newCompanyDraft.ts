@@ -43,7 +43,12 @@ export interface NewCompanyDraft {
   discovering: boolean;
   discoveryNote: string | null;
   error: string | null;
+  // The signed-in user the draft belongs to (find.md #30): another user in the same tab never
+  // sees it. See claimDraftFor().
+  ownerId?: string | null;
 }
+
+const LOGIN_EXPIRED = "Your login has expired. Log in again to continue — your draft is kept.";
 
 const STORAGE_KEY = "founders-radar:new-company-draft";
 
@@ -114,6 +119,14 @@ export function updateDraft(patch: Partial<NewCompanyDraft> | ((d: NewCompanyDra
   listeners.forEach((l) => l());
 }
 
+// Called by the add-company page with the signed-in user's id. A draft left by someone else
+// (a shared computer, a sign-in as another account without signing out) is discarded.
+export function claimDraftFor(userId: string) {
+  const d = current();
+  if (d.ownerId && d.ownerId !== userId) resetDraft();
+  if (current().ownerId !== userId) updateDraft({ ownerId: userId });
+}
+
 export function resetDraft() {
   draft = initialDraft();
   try {
@@ -169,6 +182,11 @@ export async function discoverSourcesFor(id: string) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ competitor_name: name, website: website || null }),
     });
+    if (res.status === 401) {
+      updateCompetitorById(id, { sourcesStatus: "failed" });
+      updateDraft({ error: LOGIN_EXPIRED });
+      return;
+    }
     if (!res.ok) throw new Error(String(res.status));
     const sources = ((await res.json()).sources ?? []) as { source_type: SourceType; url: string }[];
     updateCompetitorById(id, { sources: toSourceDrafts(sources), sourcesStatus: "done" });
@@ -194,7 +212,8 @@ export async function runDiscovery() {
     });
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
-      updateDraft({ error: body.error ?? "Competitor discovery failed.", discovering: false });
+      const error = res.status === 401 ? LOGIN_EXPIRED : (body.error ?? "Competitor discovery failed.");
+      updateDraft({ error, discovering: false });
       return;
     }
     const found = ((await res.json()).competitors ?? []) as { name: string; website: string | null; confidence: string }[];
