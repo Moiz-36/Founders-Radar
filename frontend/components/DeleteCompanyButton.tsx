@@ -4,6 +4,7 @@ import { Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { useIsDemo } from "@/lib/useIsDemo";
 
 interface DeleteCompanyButtonProps {
   companyId: string;
@@ -24,6 +25,10 @@ export function DeleteCompanyButton({
   const [confirming, setConfirming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const isDemo = useIsDemo();
+
+  // The demo account can't delete anything (find.md section 8).
+  if (isDemo) return null;
 
   async function handleConfirm() {
     setDeleting(true);

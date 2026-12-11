@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import { NotificationBell } from "@/components/NotificationBell";
 import { SignOutButton } from "@/components/SignOutButton";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { useIsDemo } from "@/lib/useIsDemo";
 
 const LINKS = [
   { href: "/dashboard", label: "Tracked Companies" },
@@ -16,6 +17,7 @@ const LINKS = [
 
 export function Nav() {
   const pathname = usePathname();
+  const isDemo = useIsDemo();
 
   return (
     <nav className="sticky top-0 z-20 border-b border-border bg-canvas/85 backdrop-blur dark:border-border-dark dark:bg-canvas-dark/85">
@@ -52,6 +54,15 @@ export function Nav() {
           <SignOutButton className="rounded-lg px-3 py-1.5 text-sm font-medium text-ink-muted transition hover:bg-hover hover:text-ink dark:text-ink-muted-dark dark:hover:bg-hover-dark dark:hover:text-ink-dark" />
         </div>
       </div>
+      {isDemo && (
+        <div className="border-t border-info-border bg-info-bg px-4 py-2 text-center text-sm text-info dark:border-info-border-dark dark:bg-info-bg-dark dark:text-info-dark">
+          You&apos;re viewing a demo. Changes are disabled.{" "}
+          <Link href="/signup" className="font-semibold underline">
+            Sign up
+          </Link>{" "}
+          to track your own competitors.
+        </div>
+      )}
     </nav>
   );
 }

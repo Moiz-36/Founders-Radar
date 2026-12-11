@@ -7,6 +7,7 @@ import { PriceComparison } from "@/components/PriceComparison";
 import { StockChart } from "@/components/StockChart";
 import { createClient } from "@/lib/supabase/client";
 import type { Competitor, FundingRound, StockSeries } from "@/lib/types";
+import { DEMO_DISABLED_TITLE, useIsDemo } from "@/lib/useIsDemo";
 
 // The company page's Market section: share prices for publicly traded competitors
 // (StockChart) and funding/valuation history for private ones, extracted from web search
@@ -48,6 +49,7 @@ function TickerInput({ competitor }: { competitor: Competitor }) {
   const router = useRouter();
   const [value, setValue] = useState(competitor.stock_ticker ?? "");
   const [state, setState] = useState<"idle" | "saving" | "error">("idle");
+  const isDemo = useIsDemo();
 
   async function save() {
     const ticker = value.trim().toUpperCase().replace(/^\$/, "");
@@ -78,6 +80,8 @@ function TickerInput({ competitor }: { competitor: Competitor }) {
           setState("idle");
         }}
         onBlur={save}
+        disabled={isDemo}
+        title={isDemo ? DEMO_DISABLED_TITLE : undefined}
         onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
         placeholder="Ticker (if public)"
         aria-label={`Stock ticker for ${competitor.name}`}
@@ -127,6 +131,7 @@ export function MarketSection({
   const [refreshErrors, setRefreshErrors] = useState<string[]>([]);
   // Set when the hourly limit on lookups is reached (the route answers 429): no point trying the rest.
   const [limitNote, setLimitNote] = useState<string | null>(null);
+  const isDemo = useIsDemo();
 
   const tickerKey = competitors.map((c) => `${c.id}:${c.stock_ticker ?? ""}`).join(",");
   const hasTickers = competitors.some((c) => c.stock_ticker);
@@ -259,7 +264,8 @@ export function MarketSection({
           <button
             type="button"
             onClick={refreshFunding}
-            disabled={refreshing !== null}
+            disabled={refreshing !== null || isDemo}
+            title={isDemo ? DEMO_DISABLED_TITLE : undefined}
             className="rounded-lg border border-[#dadce0] bg-canvas px-3 py-1.5 text-sm font-medium text-ink transition hover:bg-hover disabled:opacity-60 dark:border-border-dark dark:bg-surface-dark dark:text-ink-dark dark:hover:bg-hover-dark"
           >
             {refreshing

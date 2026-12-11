@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 
+import requests
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from openai import RateLimitError
@@ -178,6 +179,61 @@ def health() -> dict:
     return body
 
 
+# --- Demo mode (find.md section 8) ---------------------------------------------------------
+# One shared, read-only account (profiles.is_demo, set by backend/db/demo_seed.py). Its data is
+# invented, so it is never run; visitors may chat with it live, within a shared hourly cap.
+
+DEMO_CHAT_LIMIT_PER_HOUR = int(os.environ.get("DEMO_CHAT_LIMIT_PER_HOUR", "40"))
+
+
+def _demo_user_ids(session) -> set[uuid.UUID]:
+    return set(session.execute(text("SELECT id FROM profiles WHERE is_demo")).scalars())
+
+
+def _is_demo_user(session, user_id: uuid.UUID | None) -> bool:
+    return user_id is not None and user_id in _demo_user_ids(session)
+
+
+@app.post("/demo/session")
+def demo_session() -> dict:
+    """A one-time sign-in token for the demo account, from Supabase's admin API (no email is
+    sent). The frontend's /api/demo/login exchanges it for a normal session cookie, so there is
+    no demo password to store, and a visitor changing the password breaks nothing."""
+    with SessionLocal() as session:
+        emails = session.execute(
+            text("SELECT u.email FROM auth.users u JOIN profiles p ON p.id = u.id WHERE p.is_demo")
+        ).scalars().all()
+    supabase_url = os.environ.get("SUPABASE_URL", "").rstrip("/")
+    service_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
+    if len(emails) != 1 or not supabase_url or not service_key:
+        raise HTTPException(status_code=503, detail="The demo isn't set up")
+    try:
+        response = requests.post(
+            f"{supabase_url}/auth/v1/admin/generate_link",
+            json={"type": "magiclink", "email": emails[0]},
+            headers={"Authorization": f"Bearer {service_key}", "apikey": service_key},
+            timeout=15,
+        )
+        response.raise_for_status()
+        return {"token_hash": response.json()["hashed_token"]}
+    except Exception:
+        logger.exception("Could not create a demo sign-in token")
+        raise HTTPException(status_code=502, detail="The demo is unavailable right now") from None
+
+
+def _use_demo_chat_allowance(session) -> None:
+    """Counts one demo question against the hourly cap all demo visitors share. Records no
+    question text: other visitors share the account and can read its audit rows."""
+    used = session.execute(
+        text("SELECT count(*) FROM audit_events WHERE action = 'demo_chat' "
+             "AND created_at > now() - make_interval(hours => 1)")
+    ).scalar_one()
+    if used >= DEMO_CHAT_LIMIT_PER_HOUR:
+        raise HTTPException(status_code=429, detail="The demo has had a lot of questions this hour. Try again later.")
+    session.execute(text("INSERT INTO audit_events (action) VALUES ('demo_chat')"))
+    session.commit()
+
+
 # --- Running the pipeline ------------------------------------------------------------------
 
 
@@ -281,8 +337,11 @@ def trigger_run(target_company_id: str) -> dict:
     """
     company_id = _parse_uuid(target_company_id, "Company")
     with SessionLocal() as session:
-        if session.get(TargetCompany, company_id) is None:
+        company = session.get(TargetCompany, company_id)
+        if company is None:
             raise HTTPException(status_code=404, detail="Company not found")
+        if _is_demo_user(session, company.owner_id):
+            raise HTTPException(status_code=403, detail="Runs are disabled in the demo")
     run_id = claim_run(company_id)
     if run_id is None:
         raise HTTPException(status_code=409, detail="A run is already in progress for this company")
@@ -325,7 +384,8 @@ def run_pipeline_for_all_active_companies() -> list[dict]:
     actually runs that day."""
     started = time.monotonic()
     with SessionLocal() as session:
-        companies = session.execute(select(TargetCompany)).scalars().all()
+        demo_owners = _demo_user_ids(session)
+        companies = [c for c in session.execute(select(TargetCompany)).scalars() if c.owner_id not in demo_owners]
         never = datetime.min.replace(tzinfo=timezone.utc)
         due = sorted(
             (c for c in companies if _is_report_due(session, c)),
@@ -892,6 +952,7 @@ def _stream_chat_answer(
     system_prompt: str,
     history: list[ChatMessage],
     question: str,
+    persist: bool = True,
 ) -> StreamingResponse:
     """Streams the answer token-by-token, then persists it once generation finishes. The
     session stays open past this function's return — StreamingResponse pulls from `generate()`
@@ -914,7 +975,7 @@ def _stream_chat_answer(
         finally:
             try:
                 answer = "".join(chunks)
-                if answer:
+                if answer and persist:
                     session.add(ChatMessageRow(
                         scope=scope, subject_id=subject_id, role="assistant", content=answer, user_id=user_id
                     ))
@@ -937,8 +998,12 @@ def chat_about_report(report_id: str, body: ChatRequest) -> StreamingResponse:
         if report is None:
             raise HTTPException(status_code=404, detail="Report not found")
 
-        _check_chat_rate_limit(session, body.user_id)
-        history = _load_chat_history(session, "report", subject_id, body.user_id)
+        demo = _is_demo_user(session, body.user_id)
+        if demo:
+            _use_demo_chat_allowance(session)  # nothing stored or loaded: visitors share the account
+        else:
+            _check_chat_rate_limit(session, body.user_id)
+        history = [] if demo else _load_chat_history(session, "report", subject_id, body.user_id)
 
         signals = session.execute(select(Signal).where(Signal.id.in_(report.signal_ids or []))).scalars().all()
         system_prompt = build_report_system_prompt(
@@ -949,11 +1014,13 @@ def chat_about_report(report_id: str, body: ChatRequest) -> StreamingResponse:
             signals=[_signal_context(s, include_content=True) for s in signals],
         )
 
-        session.add(ChatMessageRow(
-            scope="report", subject_id=subject_id, role="user", content=body.question, user_id=body.user_id
-        ))
-        session.commit()
-        return _stream_chat_answer(session, "report", subject_id, body.user_id, system_prompt, history, body.question)
+        if not demo:
+            session.add(ChatMessageRow(
+                scope="report", subject_id=subject_id, role="user", content=body.question, user_id=body.user_id
+            ))
+            session.commit()
+        return _stream_chat_answer(session, "report", subject_id, body.user_id, system_prompt, history, body.question,
+                                   persist=not demo)
     except Exception:
         session.close()
         raise
@@ -971,8 +1038,12 @@ def chat_about_company(target_company_id: str, body: ChatRequest) -> StreamingRe
         if target_company is None:
             raise HTTPException(status_code=404, detail="Company not found")
 
-        _check_chat_rate_limit(session, body.user_id)
-        history = _load_chat_history(session, "company", subject_id, body.user_id)
+        demo = _is_demo_user(session, body.user_id)
+        if demo:
+            _use_demo_chat_allowance(session)
+        else:
+            _check_chat_rate_limit(session, body.user_id)
+        history = [] if demo else _load_chat_history(session, "company", subject_id, body.user_id)
 
         competitors = session.execute(
             select(Competitor).where(Competitor.target_company_id == subject_id)
@@ -1014,11 +1085,13 @@ def chat_about_company(target_company_id: str, body: ChatRequest) -> StreamingRe
             ],
         )
 
-        session.add(ChatMessageRow(
-            scope="company", subject_id=subject_id, role="user", content=body.question, user_id=body.user_id
-        ))
-        session.commit()
-        return _stream_chat_answer(session, "company", subject_id, body.user_id, system_prompt, history, body.question)
+        if not demo:
+            session.add(ChatMessageRow(
+                scope="company", subject_id=subject_id, role="user", content=body.question, user_id=body.user_id
+            ))
+            session.commit()
+        return _stream_chat_answer(session, "company", subject_id, body.user_id, system_prompt, history, body.question,
+                                   persist=not demo)
     except Exception:
         session.close()
         raise

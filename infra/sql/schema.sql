@@ -732,8 +732,8 @@ BEGIN
     IF max_per_hour IS NULL THEN
         RAISE EXCEPTION USING MESSAGE = format($$unknown action %s$$, p_action);
     END IF;
-    IF uid IS NULL THEN
-        RETURN false;
+    IF uid IS NULL OR is_demo_user() THEN
+        RETURN false;  -- signed out, or the shared demo account (no paid actions)
     END IF;
     -- Two requests at once must not both see "one left".
     PERFORM pg_advisory_xact_lock(hashtext(uid::text || p_action));
@@ -790,3 +790,39 @@ $fn$;
 DROP TRIGGER IF EXISTS target_companies_delete_audit ON target_companies;
 CREATE TRIGGER target_companies_delete_audit BEFORE DELETE ON target_companies
     FOR EACH ROW EXECUTE FUNCTION audit_company_delete();
+
+-- Demo mode (2026-12-11, find.md section 8): one shared, read-only demo account.
+-- profiles.is_demo marks it. Set it by hand in the SQL editor (or with backend/db/demo_seed.py);
+-- nobody can set or clear it on their own profile, or "Try the demo" could sign visitors into
+-- someone's own account.
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS is_demo BOOLEAN NOT NULL DEFAULT false;
+
+CREATE OR REPLACE FUNCTION is_demo_user() RETURNS BOOLEAN
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $fn$
+    SELECT coalesce((SELECT is_demo FROM profiles WHERE id = auth.uid()), false)
+$fn$;
+
+-- Restrictive policies are ANDed with the existing ones: ordinary owners keep full access,
+-- the demo account can still read its own data, and every write it attempts is refused, even
+-- a direct Supabase call from the browser. (The API routes also refuse it, with a 403.)
+DO $do$
+DECLARE
+    t TEXT;
+BEGIN
+    FOREACH t IN ARRAY ARRAY[$$target_companies$$, $$competitors$$, $$sources$$, $$dashboard_widgets$$,
+                             $$report_shares$$, $$reports$$, $$profiles$$]
+    LOOP
+        EXECUTE format($$DROP POLICY IF EXISTS "demo cannot insert" ON %I$$, t);
+        EXECUTE format($$CREATE POLICY "demo cannot insert" ON %I AS RESTRICTIVE FOR INSERT WITH CHECK (NOT is_demo_user())$$, t);
+        EXECUTE format($$DROP POLICY IF EXISTS "demo cannot update" ON %I$$, t);
+        EXECUTE format($$CREATE POLICY "demo cannot update" ON %I AS RESTRICTIVE FOR UPDATE USING (NOT is_demo_user())$$, t);
+        EXECUTE format($$DROP POLICY IF EXISTS "demo cannot delete" ON %I$$, t);
+        EXECUTE format($$CREATE POLICY "demo cannot delete" ON %I AS RESTRICTIVE FOR DELETE USING (NOT is_demo_user())$$, t);
+    END LOOP;
+END
+$do$;
+
+DROP POLICY IF EXISTS "is_demo is not self-service (insert)" ON profiles;
+CREATE POLICY "is_demo is not self-service (insert)" ON profiles AS RESTRICTIVE FOR INSERT WITH CHECK (NOT is_demo);
+DROP POLICY IF EXISTS "is_demo is not self-service (update)" ON profiles;
+CREATE POLICY "is_demo is not self-service (update)" ON profiles AS RESTRICTIVE FOR UPDATE WITH CHECK (NOT is_demo);

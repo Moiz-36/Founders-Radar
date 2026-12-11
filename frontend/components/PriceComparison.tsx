@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { groupPaidPlans } from "@/lib/priceGroups";
 import type { PricePlan } from "@/lib/types";
+import { DEMO_DISABLED_TITLE, useIsDemo } from "@/lib/useIsDemo";
 
 // Actual plan prices side by side, from each competitor's pricing page (price_plans, filled in
 // by backend/market/pricing.py after every run). One row per paid plan, bar length = price per
@@ -64,6 +65,7 @@ export function PriceComparison({
   const [refreshing, setRefreshing] = useState<{ done: number; total: number } | null>(null);
   const [refreshFailed, setRefreshFailed] = useState<string[]>([]);
   const [limitNote, setLimitNote] = useState<string | null>(null);
+  const isDemo = useIsDemo();
 
   const competitorKey = competitors.map((c) => c.id).join(",");
 
@@ -129,7 +131,8 @@ export function PriceComparison({
     <button
       type="button"
       onClick={refresh}
-      disabled={refreshing !== null}
+      disabled={refreshing !== null || isDemo}
+      title={isDemo ? DEMO_DISABLED_TITLE : undefined}
       className="inline-flex items-center gap-1 rounded-lg border border-[#dadce0] bg-canvas px-2.5 py-1 text-xs font-medium text-ink transition hover:bg-hover disabled:opacity-60 dark:border-border-dark dark:bg-surface-dark dark:text-ink-dark dark:hover:bg-hover-dark"
     >
       <RefreshCw size={12} className={refreshing ? "animate-spin" : ""} />

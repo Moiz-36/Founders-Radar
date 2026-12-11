@@ -5,6 +5,7 @@ import { useState } from "react";
 import { WidgetCard } from "@/components/WidgetCard";
 import { createClient } from "@/lib/supabase/client";
 import { DashboardWidget, SourceType, WidgetDisplay, WidgetGroupBy, WidgetSize } from "@/lib/types";
+import { DEMO_DISABLED_TITLE, useIsDemo } from "@/lib/useIsDemo";
 import { isWidgetSize, widgetSizeOrDefault } from "@/lib/widgetSize";
 import { SOURCE_TYPE_LABELS } from "@/lib/widgetData";
 
@@ -94,6 +95,8 @@ export function DashboardBuilder({
   const [widgets, setWidgets] = useState<DashboardWidget[]>(initialWidgets);
   const [showForm, setShowForm] = useState(widgets.length === 0);
   const [draggedId, setDraggedId] = useState<string | null>(null);
+  // Demo visitors can rearrange and resize on screen, but nothing is saved (find.md section 8).
+  const isDemo = useIsDemo();
   const [error, setError] = useState<string | null>(null);
 
   const [companyId, setCompanyId] = useState(companies[0]?.id ?? "");
@@ -140,6 +143,7 @@ export function DashboardBuilder({
     }
     const previous = widgets.find((w) => w.id === id)?.size;
     setWidgets((prev) => prev.map((w) => (w.id === id ? { ...w, size } : w)));
+    if (isDemo) return;
     const { error: updateError } = await createClient().from("dashboard_widgets").update({ size }).eq("id", id);
     if (updateError) {
       setError(updateError.message);
@@ -191,6 +195,10 @@ export function DashboardBuilder({
   }
 
   async function handleRemove(id: string) {
+    if (isDemo) {
+      setError("Removing widgets is disabled in the demo.");
+      return;
+    }
     setWidgets((prev) => prev.filter((w) => w.id !== id));
     const supabase = createClient();
     const { error: deleteError } = await supabase.from("dashboard_widgets").delete().eq("id", id);
@@ -198,6 +206,7 @@ export function DashboardBuilder({
   }
 
   async function persistOrder(ordered: DashboardWidget[]) {
+    if (isDemo) return;
     const supabase = createClient();
     const results = await Promise.all(
       ordered.map((w, i) => supabase.from("dashboard_widgets").update({ position: i }).eq("id", w.id))
@@ -359,10 +368,11 @@ export function DashboardBuilder({
 
           <button
             type="submit"
-            disabled={saving || !companyId}
+            disabled={saving || !companyId || isDemo}
+            title={isDemo ? DEMO_DISABLED_TITLE : undefined}
             className="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white transition hover:bg-brand-hover disabled:opacity-60"
           >
-            {saving ? "Adding..." : "Add widget"}
+            {isDemo ? "Adding widgets is disabled in the demo" : saving ? "Adding..." : "Add widget"}
           </button>
         </form>
       )}

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { isActiveRun } from "@/lib/runStatus";
 import { createClient } from "@/lib/supabase/client";
 import type { RunStatus } from "@/lib/types";
+import { DEMO_DISABLED_TITLE, useIsDemo } from "@/lib/useIsDemo";
 
 const POLL_INTERVAL_MS = 5_000;
 
@@ -60,6 +61,8 @@ export function RunNowButton({ companyId, initialStatus, initialStartedAt, initi
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const isDemo = useIsDemo();
+
   async function handleClick() {
     setError(null);
     setNotice(null);
@@ -83,9 +86,10 @@ export function RunNowButton({ companyId, initialStatus, initialStartedAt, initi
       <button
         className="rounded-lg border border-[#dadce0] bg-canvas px-4 py-2 text-sm font-medium text-ink transition hover:bg-hover disabled:opacity-60 dark:border-border-dark dark:bg-surface-dark dark:text-ink-dark dark:hover:bg-hover-dark"
         onClick={handleClick}
-        disabled={running}
+        disabled={running || isDemo}
+        title={isDemo ? DEMO_DISABLED_TITLE : undefined}
       >
-        {running ? "Generating report..." : "Run report now"}
+        {isDemo ? "Run report now (disabled in demo)" : running ? "Generating report..." : "Run report now"}
       </button>
       {running && (
         <div className="mt-2 text-sm text-ink-muted dark:text-ink-muted-dark">

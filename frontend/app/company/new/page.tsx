@@ -18,6 +18,7 @@ import {
   useNewCompanyDraft,
 } from "@/lib/newCompanyDraft";
 import { createClient } from "@/lib/supabase/client";
+import { DEMO_DISABLED_TITLE, useIsDemo } from "@/lib/useIsDemo";
 import { SourceType } from "@/lib/types";
 
 const SOURCE_TYPES: SourceType[] = ["pricing", "feature", "job_posting", "news", "community", "review", "general"];
@@ -42,6 +43,7 @@ function emptyCompetitor(): CompetitorDraft {
 }
 
 export default function NewCompanyPage() {
+  const isDemo = useIsDemo();
   // The draft is kept per signed-in user: someone else's leftover draft in this tab is dropped.
   useEffect(() => {
     createClient()
@@ -234,6 +236,13 @@ export default function NewCompanyPage() {
           </div>
         )}
 
+        {isDemo && (
+          <div className="mt-4 rounded-lg border border-info-border bg-info-bg px-3 py-2 text-sm text-info dark:border-info-border-dark dark:bg-info-bg-dark dark:text-info-dark">
+            Adding companies is disabled in the demo. <a href="/signup" className="font-semibold underline">Sign up</a> to
+            track your own competitors.
+          </div>
+        )}
+
         <form onSubmit={handleSubmit} className="mt-6 space-y-6">
           <div className={cardClass}>
             <label className={labelClass} htmlFor="company-name">
@@ -261,7 +270,8 @@ export default function NewCompanyPage() {
               <button
                 type="button"
                 onClick={runDiscovery}
-                disabled={discovering}
+                disabled={discovering || isDemo}
+                title={isDemo ? DEMO_DISABLED_TITLE : undefined}
                 className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-info-border bg-info-bg px-3 py-2 text-sm font-semibold text-brand transition hover:brightness-95 disabled:opacity-60 dark:border-info-border-dark dark:bg-info-bg-dark dark:text-info-dark"
               >
                 <Sparkles size={14} />
@@ -444,7 +454,8 @@ export default function NewCompanyPage() {
           <div>
             <button
               type="submit"
-              disabled={saving}
+              disabled={saving || isDemo}
+              title={isDemo ? DEMO_DISABLED_TITLE : undefined}
               className="rounded-lg bg-brand px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-brand-hover disabled:opacity-60"
             >
               {saving ? savingLabel : "Start tracking"}

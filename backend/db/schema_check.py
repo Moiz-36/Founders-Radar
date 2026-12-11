@@ -21,6 +21,8 @@ FRONTEND_ONLY_TABLES: dict[str, set[str]] = {
     "report_shares": {"id", "report_id", "email", "invited_at"},
     # Written by record_action() and audit triggers; the API routes' usage limits need it.
     "audit_events": {"id", "user_id", "action", "subject_id", "detail", "created_at"},
+    # Demo mode: the backend reads is_demo to skip the demo company and keep its chat stateless.
+    "profiles": {"id", "is_demo"},
 }
 
 

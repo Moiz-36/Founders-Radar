@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Badge } from "@/components/ui/Badge";
 import { createClient } from "@/lib/supabase/client";
 import { ReportShare, ReportVisibility } from "@/lib/types";
+import { useIsDemo } from "@/lib/useIsDemo";
 
 interface ShareReportPanelProps {
   reportId: string;
@@ -18,6 +19,10 @@ export function ShareReportPanel({ reportId, initialVisibility, initialShares }:
   const [email, setEmail] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const isDemo = useIsDemo();
+
+  // Sharing changes who can see a report: not available to the shared demo account.
+  if (isDemo) return null;
 
   async function handleVisibilityChange(next: ReportVisibility) {
     setError(null);
