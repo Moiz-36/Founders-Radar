@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { pipelineHeaders } from "@/lib/pipelineFetch";
+import { pipelineErrorResponse, pipelineHeaders } from "@/lib/pipelineFetch";
 import { createClient } from "@/lib/supabase/server";
 
 // One web search + one LLM call — usually well under this.
@@ -29,7 +29,7 @@ export async function POST(_request: NextRequest, { params }: { params: Promise<
       body: "",
     });
     if (!response.ok) {
-      return NextResponse.json({ error: "Funding lookup failed" }, { status: 502 });
+      return pipelineErrorResponse(response, "Funding lookup failed");
     }
     return NextResponse.json(await response.json());
   } catch {

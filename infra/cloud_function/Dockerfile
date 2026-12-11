@@ -27,6 +27,13 @@ RUN pip install --no-cache-dir \
     # correctness if the base image tag above is ever bumped without checking.
     && python -m playwright install --with-deps chromium
 
+# Downloads the embedding model into the image (find.md #19), then forbids any further
+# HuggingFace download. Otherwise every cold start fetches it, and a HuggingFace outage breaks
+# every run and chat. Keep the name in step with backend/detection/change_detector.py.
+ENV HF_HOME=/app/.hf-cache
+RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')"
+ENV HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+
 COPY backend/ ./backend/
 COPY infra/cloud_function/main.py ./main.py
 

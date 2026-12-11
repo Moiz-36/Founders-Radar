@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { pipelineHeaders } from "@/lib/pipelineFetch";
+import { pipelineErrorResponse, pipelineHeaders } from "@/lib/pipelineFetch";
 import { createClient } from "@/lib/supabase/server";
 
 // See app/api/discover/competitors/route.ts for why this only checks auth, not ownership.
@@ -26,7 +26,7 @@ export async function POST(request: NextRequest) {
       body: JSON.stringify(body),
     });
     if (!response.ok) {
-      return NextResponse.json({ error: "Discovery failed" }, { status: 502 });
+      return pipelineErrorResponse(response, "Discovery failed");
     }
     return NextResponse.json(await response.json());
   } catch {

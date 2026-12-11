@@ -19,6 +19,13 @@ RUN pip install --no-cache-dir -r backend/requirements.txt \
     # the exact pinned playwright==1.49.1 rather than trusting the base image's bundled one.
     && python -m playwright install --with-deps chromium
 
+# Downloads the embedding model into the image (find.md #19), then forbids any further
+# HuggingFace download. Otherwise every cold start fetches it, and a HuggingFace outage breaks
+# every run and chat. Keep the name in step with backend/detection/change_detector.py.
+ENV HF_HOME=/app/.hf-cache
+RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')"
+ENV HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+
 COPY backend/ ./backend/
 
 # Cloud Run sets $PORT itself (defaults to 8080, but never assume — always bind to what it

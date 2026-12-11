@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { pipelineHeaders } from "@/lib/pipelineFetch";
+import { pipelineErrorResponse, pipelineHeaders } from "@/lib/pipelineFetch";
 import { createClient } from "@/lib/supabase/server";
 
 // Server-side only, same reasoning as app/api/companies/[id]/run: the pipeline's discovery
@@ -28,13 +28,9 @@ export async function POST(request: NextRequest) {
       headers: pipelineHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(body),
     });
-    if (response.status === 503) {
-      // The pipeline is missing a setting (e.g. no search key): show its exact reason.
-      const detail = (await response.json().catch(() => ({}))).detail;
-      return NextResponse.json({ error: detail ?? "Discovery is not available right now" }, { status: 503 });
-    }
     if (!response.ok) {
-      return NextResponse.json({ error: "Discovery failed" }, { status: 502 });
+      // A 503 carries the pipeline's exact reason (e.g. no search key).
+      return pipelineErrorResponse(response, "Discovery failed");
     }
     return NextResponse.json(await response.json());
   } catch {

@@ -103,10 +103,11 @@ PIPELINE_SHARED_SECRET = os.environ.get("PIPELINE_SHARED_SECRET")
 # is still alive keeps beating and is never claimed twice (find.md #16/#17).
 RUN_HEARTBEAT_INTERVAL_SECONDS = 60.0
 RUN_STALE_AFTER = timedelta(minutes=5)
-# The scheduled pass stops *starting* new companies after this long, so it finishes inside
-# the Cloud Run request timeout (3600s — see infra/scheduler_config.yaml). Companies it
-# didn't reach stay due and go first tomorrow (most overdue first).
-SCHEDULED_TIME_BUDGET_SECONDS = int(os.environ.get("PIPELINE_TIME_BUDGET_SECONDS", "2700"))
+# The scheduled pass stops *starting* new companies after this long, so it answers within
+# Cloud Scheduler's 30-minute attempt deadline (infra/scheduler_config.yaml); past it, the
+# pass counts as failed and is retried while still running. Companies it didn't reach stay
+# due and go first tomorrow (most overdue first).
+SCHEDULED_TIME_BUDGET_SECONDS = int(os.environ.get("PIPELINE_TIME_BUDGET_SECONDS", "1500"))
 # The scheduler fires at a fixed time, but a run's own timestamps land a little after it.
 # Without slack, a 7-day company checked at 08:00:40 isn't due at 08:00:10 a week later and
 # slips to day 8.
@@ -551,6 +552,10 @@ def company_stock_prices(target_company_id: str) -> dict:
     return {"series": series, "errors": errors}
 
 
+class CompetitorGone(Exception):
+    """The competitor was deleted while its market data was being refreshed."""
+
+
 @app.post("/market/competitors/{competitor_id}/funding")
 def refresh_competitor_funding(competitor_id: str) -> dict:
     """Looks up one competitor's funding rounds (web search + LLM) and replaces its stored
@@ -558,42 +563,56 @@ def refresh_competitor_funding(competitor_id: str) -> dict:
     time limit; the frontend refreshes a company's competitors one after another. If the
     lookup fails, the previously stored rounds are left untouched."""
     _require_web_search()
+    cid = _parse_uuid(competitor_id, "Competitor")
     with SessionLocal() as session:
-        competitor = session.get(Competitor, _parse_uuid(competitor_id, "Competitor"))
+        competitor = session.get(Competitor, cid)
         if competitor is None:
             raise HTTPException(status_code=404, detail="Competitor not found")
-        try:
-            with wait_budget(INTERACTIVE_LLM_WAIT_SECONDS):
-                round_count = _refresh_funding(session, competitor)
-        except Exception:
-            logger.exception("Funding lookup failed for %s", competitor.name)
-            raise HTTPException(status_code=502, detail="Funding lookup failed — try again later") from None
-        return {"rounds": round_count, "ticker": competitor.stock_ticker}
+        name, website = competitor.name, competitor.website
+    try:
+        with wait_budget(INTERACTIVE_LLM_WAIT_SECONDS):
+            round_count, ticker = _refresh_funding(cid, name, website)
+    except CompetitorGone:
+        raise HTTPException(status_code=404, detail="Competitor not found") from None
+    except Exception:
+        logger.exception("Funding lookup failed for %s", name)
+        raise HTTPException(status_code=502, detail="Funding lookup failed — try again later") from None
+    return {"rounds": round_count, "ticker": ticker}
 
 
-def _refresh_funding(session, competitor: Competitor) -> int:
+def _refresh_funding(competitor_id: uuid.UUID, name: str, website: str | None) -> tuple[int, str | None]:
     """Looks up one competitor's funding (web search + LLM), replaces its stored rounds and
-    fills in a stock ticker if it's publicly traded. Returns the number of rounds now stored.
+    fills in a stock ticker if it's publicly traded. Returns (rounds now stored, ticker).
     Raises without touching stored data if the lookup fails. A lookup that finds no rounds
-    keeps the stored ones: a search glitch shouldn't erase a funding history (find.md #9)."""
-    profile = find_funding(competitor.name, competitor.website)
-    _lock_competitor_market_rows(session, competitor.id)
-    if profile.rounds:
-        session.execute(delete(FundingRoundRow).where(FundingRoundRow.competitor_id == competitor.id))
-        for r in profile.rounds:
-            session.add(FundingRoundRow(
-                competitor_id=competitor.id, round=r.round, announced_on=r.announced_on,
-                amount_usd=r.amount_usd, valuation_usd=r.valuation_usd, investors=r.investors,
-                source_url=r.source_url,
-            ))
-    # Only fill in a ticker the user hasn't set — never overwrite their choice.
-    if competitor.stock_ticker is None and profile.ticker:
-        competitor.stock_ticker = profile.ticker
-    competitor.funding_checked_at = datetime.now(timezone.utc)
-    session.commit()
-    return session.execute(
-        select(func.count()).select_from(FundingRoundRow).where(FundingRoundRow.competitor_id == competitor.id)
-    ).scalar_one()
+    keeps the stored ones: a search glitch shouldn't erase a funding history (find.md #9).
+
+    No database session is open during the search and AI call; the result is written in its
+    own short transaction afterwards (find.md #20)."""
+    profile = find_funding(name, website)
+    with SessionLocal() as session:
+        competitor = session.get(Competitor, competitor_id)
+        if competitor is None:
+            raise CompetitorGone(competitor_id)
+        _lock_competitor_market_rows(session, competitor_id)
+        if profile.rounds:
+            session.execute(delete(FundingRoundRow).where(FundingRoundRow.competitor_id == competitor_id))
+            for r in profile.rounds:
+                session.add(FundingRoundRow(
+                    competitor_id=competitor_id, round=r.round, announced_on=r.announced_on,
+                    amount_usd=r.amount_usd, valuation_usd=r.valuation_usd, investors=r.investors,
+                    source_url=r.source_url,
+                ))
+        # Only fill in a ticker the user hasn't set — never overwrite their choice.
+        if competitor.stock_ticker is None and profile.ticker:
+            competitor.stock_ticker = profile.ticker
+        competitor.funding_checked_at = datetime.now(timezone.utc)
+        ticker = competitor.stock_ticker
+        session.commit()
+        count = session.execute(
+            select(func.count()).select_from(FundingRoundRow).where(FundingRoundRow.competitor_id == competitor_id)
+        ).scalar_one()
+        session.commit()
+    return count, ticker
 
 
 # The frontend's price/funding routes give up after 60s (maxDuration); rate-limit waiting is
@@ -617,16 +636,17 @@ def lookup_missing_funding(company_id: uuid.UUID) -> None:
     and a competitor that failed stays unchecked, so the next run tries it again."""
     with SessionLocal() as session:
         unchecked = session.execute(
-            select(Competitor).where(
+            select(Competitor.id, Competitor.name, Competitor.website).where(
                 Competitor.target_company_id == company_id, Competitor.funding_checked_at.is_(None)
             )
-        ).scalars().all()
-        for competitor in unchecked:
-            try:
-                _refresh_funding(session, competitor)
-            except Exception:
-                session.rollback()
-                logger.exception("Automatic funding lookup failed for %s", competitor.name)
+        ).all()
+    for competitor_id, name, website in unchecked:
+        try:
+            _refresh_funding(competitor_id, name, website)
+        except CompetitorGone:
+            continue
+        except Exception:
+            logger.exception("Automatic funding lookup failed for %s", name)
 
 
 @app.post("/market/competitors/{competitor_id}/prices")
@@ -634,61 +654,83 @@ def refresh_competitor_prices(competitor_id: str) -> dict:
     """Extracts plan prices from this competitor's latest pricing-page snapshot(s). Only
     re-extracts a page whose content changed since last time, so it's cheap to call often.
     One competitor per request, for the same serverless time limit reason as funding."""
+    cid = _parse_uuid(competitor_id, "Competitor")
     with SessionLocal() as session:
-        competitor = session.get(Competitor, _parse_uuid(competitor_id, "Competitor"))
+        competitor = session.get(Competitor, cid)
         if competitor is None:
             raise HTTPException(status_code=404, detail="Competitor not found")
-        try:
-            with wait_budget(INTERACTIVE_LLM_WAIT_SECONDS):
-                plan_count = _refresh_prices(session, competitor)
-        except Exception:
-            logger.exception("Price extraction failed for %s", competitor.name)
-            raise HTTPException(status_code=502, detail="Price extraction failed — try again later") from None
-        return {"plans": plan_count}
+        name = competitor.name
+    try:
+        with wait_budget(INTERACTIVE_LLM_WAIT_SECONDS):
+            plan_count = _refresh_prices(cid, name)
+    except CompetitorGone:
+        raise HTTPException(status_code=404, detail="Competitor not found") from None
+    except Exception:
+        logger.exception("Price extraction failed for %s", name)
+        raise HTTPException(status_code=502, detail="Price extraction failed — try again later") from None
+    return {"plans": plan_count}
 
 
-def _refresh_prices(session, competitor: Competitor) -> int:
-    """Returns the number of plans now stored for this competitor. A pricing page with no
-    snapshot yet (never fetched, or broken) is skipped; its old plans, if any, are kept."""
-    sources = session.execute(
-        select(Source).where(Source.competitor_id == competitor.id, Source.source_type == "pricing")
-    ).scalars().all()
-    for source in sources:
-        snapshot = session.execute(
-            select(Snapshot).where(Snapshot.source_id == source.id).order_by(Snapshot.fetched_at.desc()).limit(1)
-        ).scalar_one_or_none()
-        if snapshot is None:
-            continue
-        stored_hash = session.execute(
-            select(PricePlanRow.source_hash).where(PricePlanRow.source_id == source.id).limit(1)
-        ).scalar_one_or_none()
-        if stored_hash == snapshot.content_hash:
-            continue  # page unchanged since the last extraction
-        plans = extract_price_plans(competitor.name, snapshot.content)
+def _latest_pricing_snapshots(competitor_id: uuid.UUID) -> list[tuple[uuid.UUID, str, str]]:
+    """(source id, content hash, content) of the newest snapshot of each pricing page whose
+    plans haven't been extracted from that exact version yet."""
+    pending = []
+    with SessionLocal() as session:
+        source_ids = session.execute(
+            select(Source.id).where(Source.competitor_id == competitor_id, Source.source_type == "pricing")
+        ).scalars().all()
+        for source_id in source_ids:
+            snapshot = session.execute(
+                select(Snapshot.content_hash, Snapshot.content)
+                .where(Snapshot.source_id == source_id)
+                .order_by(Snapshot.fetched_at.desc())
+                .limit(1)
+            ).first()
+            if snapshot is None:
+                continue  # never fetched, or broken: old plans, if any, are kept
+            if _stored_price_hash(session, source_id) == snapshot.content_hash:
+                continue  # page unchanged since the last extraction
+            pending.append((source_id, snapshot.content_hash, snapshot.content))
+    return pending
+
+
+def _stored_price_hash(session, source_id: uuid.UUID) -> str | None:
+    return session.execute(
+        select(PricePlanRow.source_hash).where(PricePlanRow.source_id == source_id).limit(1)
+    ).scalar_one_or_none()
+
+
+def _refresh_prices(competitor_id: uuid.UUID, name: str) -> int:
+    """Returns the number of plans now stored for this competitor. No database session is
+    open during the AI call (find.md #20): pages to extract are read first, each result is
+    written in its own short transaction."""
+    for source_id, content_hash, content in _latest_pricing_snapshots(competitor_id):
+        plans = extract_price_plans(name, content)
         if not plans:
             # Nothing extracted: far more often a bad fetch or a failed AI call than a pricing
             # page that really lists no plans. Keep what's stored (find.md #9).
             continue
-        _lock_competitor_market_rows(session, competitor.id)
-        # Another refresh may have stored this exact page version while we were extracting.
-        stored_hash = session.execute(
-            select(PricePlanRow.source_hash).where(PricePlanRow.source_id == source.id).limit(1)
-        ).scalar_one_or_none()
-        if stored_hash == snapshot.content_hash:
-            session.commit()  # releases the lock
-            continue
-        session.execute(delete(PricePlanRow).where(PricePlanRow.source_id == source.id))
-        for position, plan in enumerate(plans):
-            session.add(PricePlanRow(
-                competitor_id=competitor.id, source_id=source.id, plan=plan.plan, price=plan.price,
-                currency=plan.currency, billing_period=plan.billing_period,
-                monthly_price=plan.monthly_price, unit=plan.unit, position=position,
-                source_hash=snapshot.content_hash,
-            ))
-        session.commit()
-    return session.execute(
-        select(func.count()).select_from(PricePlanRow).where(PricePlanRow.competitor_id == competitor.id)
-    ).scalar_one()
+        with SessionLocal() as session:
+            if session.get(Competitor, competitor_id) is None:
+                raise CompetitorGone(competitor_id)
+            _lock_competitor_market_rows(session, competitor_id)
+            # Another refresh may have stored this exact page version while we were extracting.
+            if _stored_price_hash(session, source_id) == content_hash:
+                session.commit()  # releases the lock
+                continue
+            session.execute(delete(PricePlanRow).where(PricePlanRow.source_id == source_id))
+            for position, plan in enumerate(plans):
+                session.add(PricePlanRow(
+                    competitor_id=competitor_id, source_id=source_id, plan=plan.plan, price=plan.price,
+                    currency=plan.currency, billing_period=plan.billing_period,
+                    monthly_price=plan.monthly_price, unit=plan.unit, position=position,
+                    source_hash=content_hash,
+                ))
+            session.commit()
+    with SessionLocal() as session:
+        return session.execute(
+            select(func.count()).select_from(PricePlanRow).where(PricePlanRow.competitor_id == competitor_id)
+        ).scalar_one()
 
 
 def refresh_company_prices(company_id: uuid.UUID) -> None:
@@ -696,14 +738,15 @@ def refresh_company_prices(company_id: uuid.UUID) -> None:
     One competitor at a time; one failure doesn't stop the rest."""
     with SessionLocal() as session:
         competitors = session.execute(
-            select(Competitor).where(Competitor.target_company_id == company_id)
-        ).scalars().all()
-        for competitor in competitors:
-            try:
-                _refresh_prices(session, competitor)
-            except Exception:
-                session.rollback()
-                logger.exception("Automatic price extraction failed for %s", competitor.name)
+            select(Competitor.id, Competitor.name).where(Competitor.target_company_id == company_id)
+        ).all()
+    for competitor_id, name in competitors:
+        try:
+            _refresh_prices(competitor_id, name)
+        except CompetitorGone:
+            continue
+        except Exception:
+            logger.exception("Automatic price extraction failed for %s", name)
 
 
 # --- Discovery -----------------------------------------------------------------------------

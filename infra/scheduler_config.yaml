@@ -25,7 +25,7 @@
 #        --set-env-vars=GROQ_API_KEY=<key>,TAVILY_API_KEY=<key>,DATABASE_URL=<url> \
 #        --memory=2Gi --cpu=2 --timeout=3600s
 #    --timeout=3600s (Cloud Run's max): the daily pass handles every due company in one request.
-#    backend/main.py stops starting new companies after PIPELINE_TIME_BUDGET_SECONDS (2700 by
+#    backend/main.py stops starting new companies after PIPELINE_TIME_BUDGET_SECONDS (1500 by
 #    default) so it finishes in time; any left over stay due and go first the next day.
 #    NOTE: 1Gi OOM'd on every cold start in production (Playwright/Chromium + the local
 #    embeddings model both loading at once used ~1050 MiB) — confirmed 2026-09-09, use 2Gi.
@@ -39,7 +39,17 @@
 #        --http-method=POST \
 #        --message-body='{}' \
 #        --oidc-service-account-email=<scheduler-invoker>@<project>.iam.gserviceaccount.com \
-#        --time-zone="America/New_York"
+#        --time-zone="America/New_York" \
+#        --max-retry-attempts=2 --min-backoff=5m --attempt-deadline=30m
+#    Retries (find.md #21): if the 08:00 request fails, nobody gets a report that day. A retry
+#    is safe: companies already done are no longer due, and a company still running is
+#    skipped (claim_run). For the existing job:
+#      gcloud scheduler jobs update http founders-radar-daily --location=us-central1 \
+#        --attempt-deadline=30m --max-retry-attempts=2 --min-backoff=5m
+#    The deadline matters: it was 180s, so Scheduler marked every pass DEADLINE_EXCEEDED while
+#    Cloud Run kept working, and a retry would have started a second pass alongside the first.
+#    The pass's own budget (PIPELINE_TIME_BUDGET_SECONDS, 1500 by default) plus one last
+#    company fits inside 30 minutes; tests/test_infra.py checks the two stay in step.
 
 # Deployed 2026-09-08 in the `foundersradar` GCP project (a different project/account than
 # this repo's default gcloud config, which points at `compliance-scorer` — that's expected,
@@ -52,3 +62,7 @@ http_method: POST
 uri: "https://founders-radar-pipeline-934741006145.us-central1.run.app/"
 oidc_service_account_email: "scheduler-invoker@foundersradar.iam.gserviceaccount.com"
 body: {}
+attempt_deadline: 1800s   # Cloud Scheduler's maximum; see the budget note above
+retry_config:
+  max_retry_attempts: 2
+  min_backoff_duration: 300s

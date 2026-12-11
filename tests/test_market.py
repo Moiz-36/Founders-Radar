@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from backend import main
 from backend.db.models import Competitor, FundingRoundRow
@@ -475,3 +475,85 @@ def test_price_endpoint_fails_fast_instead_of_outliving_the_frontend(session, co
     assert client.post(f"/market/competitors/{private.id}/prices").status_code == 502
     assert client.post(f"/market/competitors/{private.id}/funding").status_code == 502
     assert sleeps == []
+
+
+# --- find.md #20: no database transaction held open across slow AI calls ---------------------
+
+
+def open_transactions(db_conn) -> int:
+    """Other connections to the test database sitting inside an unfinished transaction."""
+    return db_conn.execute(
+        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+        "AND state LIKE 'idle in transaction%' AND pid <> pg_backend_pid()"
+    ).fetchone()[0]
+
+
+def test_post_run_funding_lookup_holds_no_transaction_during_the_ai_call(session, company, db_conn, monkeypatch):
+    session.rollback()  # the test's own session must not count
+    seen = []
+
+    def fake(name, website):
+        seen.append(open_transactions(db_conn))
+        return funding.FundingProfile(None, [funding.FundingRound("Seed", None, 1e6, None, None, "https://x/1")])
+
+    monkeypatch.setattr(main, "find_funding", fake)
+    main.lookup_missing_funding(company)
+    assert len(seen) == 3 and seen == [0, 0, 0]
+
+
+def test_post_run_price_refresh_holds_no_transaction_during_the_ai_call(session, company, db_conn, monkeypatch):
+    for name in ("Private Co", "Public Co"):
+        c = competitor(session, name)
+        source = Source(competitor_id=c.id, source_type="pricing", url=f"https://{c.id}.co/pricing")
+        session.add(source)
+        session.flush()
+        session.add(Snapshot(source_id=source.id, content=f"{name} pro $10/month", content_hash=f"h-{name}"))
+    session.commit()
+    seen = []
+
+    def fake(name, text):
+        seen.append(open_transactions(db_conn))
+        return [pricing.PricePlan("Pro", 10, "USD", "month", 10, None)]
+
+    monkeypatch.setattr(main, "extract_price_plans", fake)
+    main.refresh_company_prices(company)
+    assert len(seen) == 2 and seen == [0, 0]
+    session.expire_all()
+    assert session.execute(select(func.count()).select_from(PricePlanRow)).scalar_one() == 2
+
+
+def test_database_pool_waits_a_bounded_time_for_a_connection():
+    from backend.db.session import engine
+
+    assert engine.pool.timeout() <= 10  # fail fast instead of hanging a request for 30s
+    assert engine.pool.size() >= 5
+
+
+# --- find.md #33: a competitor deleted mid-refresh is "not found", not "extraction failed" ---
+
+
+def delete_competitor_during(db_conn, competitor_id, result):
+    def fake(*_args):
+        db_conn.execute("DELETE FROM competitors WHERE id = %s", (competitor_id,))
+        return result
+    return fake
+
+
+def test_funding_refresh_of_a_competitor_deleted_meanwhile_is_404(session, company, db_conn, monkeypatch):
+    private = competitor(session, "Private Co")
+    session.rollback()
+    monkeypatch.setattr(main, "find_funding", delete_competitor_during(
+        db_conn, private.id, funding.FundingProfile(None, [funding.FundingRound("Seed", None, 1, None, None, "u")])))
+    assert client.post(f"/market/competitors/{private.id}/funding").status_code == 404
+
+
+def test_price_refresh_of_a_competitor_deleted_meanwhile_is_404(session, company, db_conn, monkeypatch):
+    private = competitor(session, "Private Co")
+    source = Source(competitor_id=private.id, source_type="pricing", url="https://p.co/pricing")
+    session.add(source)
+    session.flush()
+    session.add(Snapshot(source_id=source.id, content="pro $10/month", content_hash="h1"))
+    session.commit()
+    monkeypatch.setattr(main, "extract_price_plans", delete_competitor_during(
+        db_conn, private.id, [pricing.PricePlan("Pro", 10, "USD", "month", 10, None)]))
+    assert client.post(f"/market/competitors/{private.id}/prices").status_code == 404
