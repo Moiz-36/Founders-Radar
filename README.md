@@ -1,6 +1,6 @@
 # Founder's Radar
 
-**Live:** [founders-radar-mmoizmaredia-7856.vercel.app](https://founders-radar-mmoizmaredia-7856.vercel.app)
+**Live:** [founders-radar-mmoizmaredia-7856.vercel.app](https://founders-radar-mmoizmaredia-7856.vercel.app). Click **Try the demo** to look around a sample company without signing up.
 
 A market-intelligence platform that tracks a company's competitors — pricing, features, hiring, press, review-site ratings, and community buying-intent chatter — and turns detected changes into a designed report, on a schedule, per company.
 
@@ -25,6 +25,12 @@ Discovery (LLM + web search) → Collectors → Change Detector → Analyst (RAG
 7. **Report assembler** turns the period's new signals into a web report — headline, executive summary, signal cards (each with a raw old-vs-new diff alongside the LLM summary), charts — with a designed PDF rendered on demand. A run with nothing new makes no report. The report's owner controls who can see it (private, invited by email, or public).
 
 Runs per company on that company's own configurable interval (Cloud Scheduler → Cloud Run), not one shared weekly cron.
+
+Around the pipeline:
+- **Chat** about a company or a report, answered from its collected data. Each person's chat history is private to them.
+- **Market data:** competitors' plan prices and funding rounds, with stock charts for public companies.
+- **Demo mode:** one shared, read-only demo account filled with invented companies (`python -m backend.db.demo_seed <email>`). "Try the demo" signs visitors into it without a password; database policies refuse every write it attempts.
+- **Limits and audit log:** each user can start a limited number of paid actions (runs, discovery, lookups) per hour, and runs, sharing and deletions are recorded in `audit_events`, which users can read but not change.
 
 ## Stack
 
@@ -82,11 +88,28 @@ npm run e2e:smoke    # the quick @smoke subset
 
 No OpenAI account needed — embeddings run locally via `sentence-transformers` at zero cost.
 
+## Deploying
+
+In this order, because each part expects the one before it:
+
+1. **Database:** run the new block(s) at the end of `infra/sql/schema.sql` in the Supabase SQL editor. The backend's `/health` answers 503 while the schema is behind.
+2. **Frontend:** merge into `main`; Vercel deploys it.
+3. **Backend:** build and deploy both Cloud Run services, from the **repo root** (the Dockerfiles need `backend/` in the build context). Deploy only after the build succeeds, or the old image is simply redeployed:
+   ```bash
+   gcloud builds submit --project=<project> --config=infra/api/cloudbuild.yaml --substitutions=_IMAGE=<region>-docker.pkg.dev/<project>/founders-radar/founders-radar-api .
+   gcloud run deploy founders-radar-api --project=<project> --region=<region> --image=<region>-docker.pkg.dev/<project>/founders-radar/founders-radar-api
+   ```
+   The same two commands with `infra/cloud_function/cloudbuild.yaml` and `founders-radar-pipeline` deploy the scheduled service. Deploying with only `--image` keeps each service's existing secrets and settings.
+4. **Scheduler:** the daily job needs a 30-minute attempt deadline (see `infra/scheduler_config.yaml`).
+
 ## Status
 
 Fully live: frontend on Vercel, backend split across two GCP Cloud Run services — a public one (`founders-radar-api`) serving discovery/chat/on-demand runs for the frontend, and a private one on a daily Cloud Scheduler trigger for per-company scheduled reports. Both the original pipeline and the v2 multi-tenant product have been verified against real data and real accounts, not synthetic fixtures — see `docs/decisions.md` for the full dated trail, including every real bug found along the way (scraping edge cases, a Cloudflare-protected page, a Supabase RLS gap that made reports/signals world-readable, and — caught only once the interactive backend was actually deployed publicly for the first time — two production secrets with a corrupting trailing newline).
 
+Tests: a pytest suite for the backend, database rules and API, Vitest for the frontend, and Playwright end-to-end tests that drive the real app in a browser.
+
 Open items:
+- The first "Try the demo" click after the backend has been idle can time out while the backend starts up.
 - Grow `/eval` with real labeled snapshot pairs as they accumulate (it's currently 13 hand-written examples).
 - Email notifications on new reports (Phase 3 of the v2 plan) — provider not yet chosen.
 
