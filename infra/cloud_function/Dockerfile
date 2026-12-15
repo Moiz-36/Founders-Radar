@@ -8,7 +8,7 @@
 # its system libraries, which both the jobs collector and pdf_renderer.py depend on
 # (Playwright, see docs/decisions.md's 2026-09-02 PDF-rendering entry). This base image ships
 # Chromium and every system library it needs already installed.
-FROM mcr.microsoft.com/playwright/python:v1.49.0-jammy
+FROM mcr.microsoft.com/playwright/python:v1.49.0-noble
 
 WORKDIR /app
 

@@ -9,7 +9,7 @@
 # Built from the REPO ROOT as build context (same reasoning as infra/cloud_function/Dockerfile
 # — this needs backend/ alongside it):
 #   docker build -f infra/api/Dockerfile -t founders-radar-api .
-FROM mcr.microsoft.com/playwright/python:v1.49.0-jammy
+FROM mcr.microsoft.com/playwright/python:v1.49.0-noble
 
 WORKDIR /app
 
