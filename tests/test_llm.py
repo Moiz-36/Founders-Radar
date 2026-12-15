@@ -4,7 +4,7 @@ import types
 
 import httpx
 import pytest
-from openai import RateLimitError
+from openai import OpenAI, RateLimitError
 
 from backend import llm
 
@@ -137,8 +137,6 @@ def test_chat_stream_does_not_wait_longer_than_its_budget(monkeypatch):
 def _real_client_answering_429(monkeypatch, retry_after: str) -> list[httpx.Request]:
     """get_client() returns a real OpenAI client whose HTTP layer always answers 429. The SDK's
     own retry logic then runs for real, which the fake clients above skip."""
-    from openai import OpenAI
-
     requests_seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -152,9 +150,9 @@ def _real_client_answering_429(monkeypatch, retry_after: str) -> list[httpx.Requ
 
 
 def test_chat_stream_budget_is_not_spent_inside_the_sdk(monkeypatch):
-    # Found by the end-to-end tests: the OpenAI SDK retries a 429 twice by itself, sleeping for
-    # Groq's retry-after (up to 60s) each time, before stream_text's own 20s budget is checked.
-    # A chat user then waited about a minute for "the AI is busy".
+    # The OpenAI SDK retries a 429 twice by itself, sleeping for Groq's retry-after (up to 60s)
+    # each time, before stream_text's own 20s budget is checked: a chat user would wait about a
+    # minute for "the AI is busy".
     sleeps = []
     monkeypatch.setattr(llm.time, "sleep", sleeps.append)
     requests_seen = _real_client_answering_429(monkeypatch, "30")

@@ -9,13 +9,14 @@ Prices change at most daily, so results are cached in-process for a few hours: a
 company page doesn't refetch on every view.
 """
 
-import os
 import re
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 
 import requests
+
+from backend.settings import env_url
 
 YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{ticker}"
 # Yahoo rejects requests without a browser-like User-Agent.
@@ -26,11 +27,6 @@ HISTORY_RANGE = "1y"
 
 # Letters/digits plus the separators exchanges use: BRK-B, RY.TO, ^GSPC.
 TICKER_PATTERN = re.compile(r"^[A-Z0-9][A-Z0-9.\-^=]{0,14}$")
-
-
-def yahoo_chart_url() -> str:
-    """YAHOO_CHART_URL env var if set (the end-to-end tests point it at a local fake)."""
-    return os.environ.get("YAHOO_CHART_URL") or YAHOO_CHART_URL
 
 
 @dataclass
@@ -89,7 +85,7 @@ def fetch_price_history(ticker: str) -> PriceHistory:
         return cached[1]
 
     response = requests.get(
-        yahoo_chart_url().format(ticker=symbol),
+        env_url("YAHOO_CHART_URL", YAHOO_CHART_URL).format(ticker=symbol),
         params={"range": HISTORY_RANGE, "interval": "1d"},
         headers={"User-Agent": USER_AGENT},
         timeout=REQUEST_TIMEOUT,

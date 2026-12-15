@@ -9,16 +9,13 @@ from dataclasses import dataclass
 
 import requests
 
+from backend.settings import env_url
+
 TAVILY_SEARCH_URL = "https://api.tavily.com/search"
 REQUEST_TIMEOUT = 15
 MIN_DELAY_SECONDS = 0.5
 
 _last_request_at: float | None = None
-
-
-def tavily_search_url() -> str:
-    """TAVILY_SEARCH_URL env var if set (the end-to-end tests point it at a local fake)."""
-    return os.environ.get("TAVILY_SEARCH_URL") or TAVILY_SEARCH_URL
 
 
 @dataclass
@@ -56,7 +53,7 @@ def web_search(query: str, count: int = 5, include_domains: list[str] | None = N
 
     _respect_rate_limit()
     response = requests.post(
-        tavily_search_url(),
+        env_url("TAVILY_SEARCH_URL", TAVILY_SEARCH_URL),
         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
         json=body,
         timeout=REQUEST_TIMEOUT,

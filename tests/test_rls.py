@@ -1,12 +1,13 @@
 """Row Level Security, triggers and cascades from infra/sql/schema.sql, exercised as real
 Supabase API roles (`authenticated` / `anon`) — the path every frontend query takes."""
 
+import re
 import uuid
 
 import psycopg
 import pytest
 
-from tests.conftest import as_user
+from tests.conftest import SCHEMA_SQL, as_user
 
 
 @pytest.fixture
@@ -149,11 +150,8 @@ def test_source_type_constraint_matches_collectors(db_conn, world):
 
 
 def test_schema_sql_never_creates_an_open_policy():
-    # Review: schema.sql created "public read access ... USING (true)" and only dropped it
-    # 200 lines later. Anyone (or any scanner) reading the file saw an allow-all policy.
-    import re
-
-    from tests.conftest import SCHEMA_SQL
+    # An allow-all policy is live from the line that creates it until a later line drops it, and
+    # anyone (or any scanner) reading the file sees it.
     assert not re.search(r"USING\s*\(\s*true\s*\)", SCHEMA_SQL.read_text(encoding="utf-8"), re.IGNORECASE)
 
 

@@ -69,7 +69,7 @@ describe("startDemoSession", () => {
 });
 
 describe("startDemoSession with simultaneous visitors", () => {
-  // Found by the end-to-end tests: Supabase keeps one pending sign-in token per user, so when two
+  // Supabase keeps one pending sign-in token per user, so when two
   // visitors click "Try the demo" at once, the second token replaces the first and the first
   // visitor's verify fails ("Email link is invalid or has expired").
   it("gets a fresh token and tries again when Supabase rejects the first", async () => {

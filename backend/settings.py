@@ -1,4 +1,4 @@
-"""Reading number settings from the environment without letting a typo stop the backend."""
+"""Reading settings from the environment without letting a typo stop the backend."""
 
 import logging
 import os
@@ -21,3 +21,9 @@ def env_int(name: str, default: int) -> int:
         logger.warning("Setting %s=%r isn't a whole number; using %d instead.", name, raw, default)
         return default
     return value
+
+
+def env_url(name: str, default: str) -> str:
+    """The address of an outside service: env var `name` if set, else `default`. The end-to-end
+    tests set these to point Groq, Tavily, Yahoo and HN at a local fake."""
+    return os.environ.get(name) or default

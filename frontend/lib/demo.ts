@@ -52,6 +52,8 @@ export function createIpLimiter(max: number, windowMs: number) {
 
 type DemoSessionResult = { ok: true } | { ok: false; status: 429 | 503 };
 
+const DEMO_SIGN_IN_ATTEMPTS = 3;
+
 // The "Try the demo" flow: the backend gets a one-time sign-in token from Supabase's admin API,
 // and `verify` exchanges it for a normal session cookie. No demo password exists anywhere.
 // A backend that doesn't answer within timeoutMs (e.g. a slow cold start) is given up on and
@@ -81,8 +83,6 @@ export async function startDemoSession(deps: {
   }
   return { ok: false, status: 503 };
 }
-
-const DEMO_SIGN_IN_ATTEMPTS = 3;
 
 interface SessionClient {
   auth: { getSession: () => PromiseLike<{ data: { session: { user: { id: string } } | null } }> };

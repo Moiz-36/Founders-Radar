@@ -15,6 +15,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from backend.browser import chromium
+from backend.settings import env_url
 
 USER_AGENT = "FoundersRadarBot/0.1 (+https://github.com/; contact: founders-radar)"
 REQUEST_TIMEOUT = 15
@@ -30,11 +31,6 @@ HN_SEARCH_BY_DATE_URL = "https://hn.algolia.com/api/v1/search_by_date"
 MAX_REDIRECTS = 5
 
 _robots_cache: dict[str, tuple[float, RobotFileParser]] = {}
-
-
-def hn_search_by_date_url() -> str:
-    """HN_SEARCH_BY_DATE_URL env var if set (the end-to-end tests point it at a local fake)."""
-    return os.environ.get("HN_SEARCH_BY_DATE_URL") or HN_SEARCH_BY_DATE_URL
 
 
 def _allowed_test_hosts() -> set[str]:
@@ -257,7 +253,7 @@ class HackerNewsCollector(BaseCollector):
     hits_per_query = 20
 
     def _robots_check_url(self) -> str:
-        return hn_search_by_date_url()
+        return env_url("HN_SEARCH_BY_DATE_URL", HN_SEARCH_BY_DATE_URL)
 
     def queries(self) -> list[str]:
         return [self.url]
@@ -267,7 +263,7 @@ class HackerNewsCollector(BaseCollector):
         seen: set[str] = set()
         for query in self.queries():
             params = urlencode({"query": query, "tags": self.tags, "hitsPerPage": self.hits_per_query})
-            response = self._get(url=f"{hn_search_by_date_url()}?{params}")
+            response = self._get(url=f"{env_url('HN_SEARCH_BY_DATE_URL', HN_SEARCH_BY_DATE_URL)}?{params}")
             for hit in response.json().get("hits", []):
                 object_id = str(hit.get("objectID", ""))
                 text = (hit.get("title") or hit.get("comment_text") or "").strip()

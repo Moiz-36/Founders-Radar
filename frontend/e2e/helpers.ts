@@ -3,7 +3,7 @@ import { expect, type Page } from "@playwright/test";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { E2E } from "./env";
 
-export type TestUser = { id: string; email: string; password: string };
+type TestUser = { id: string; email: string; password: string };
 
 /** Service-role client: bypasses RLS. Only for setting up and checking test data. */
 export const admin: SupabaseClient = createClient(E2E.supabaseUrl, E2E.serviceRoleKey, {
@@ -42,13 +42,11 @@ export async function login(page: Page, user: TestUser): Promise<void> {
   await expect(page).toHaveURL(/\/dashboard/);
 }
 
-export type SeededCompany = { companyId: string; competitorIds: string[] };
-
 /** A company owned by `user` with competitors whose sources point at the fixture sites. */
 export async function seedCompany(
   user: TestUser,
   opts: { name?: string; competitors?: { slug: "acme" | "zenta"; name: string; pricingPath?: string }[] } = {}
-): Promise<SeededCompany> {
+): Promise<{ companyId: string; competitorIds: string[] }> {
   const { data: company, error } = await admin
     .from("target_companies")
     .insert({ name: opts.name ?? uniq("Northstar"), owner_id: user.id, report_interval_days: 7 })

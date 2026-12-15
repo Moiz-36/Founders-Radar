@@ -26,6 +26,7 @@ const backendEnv = {
 };
 
 // The config file is loaded again in every worker; the reset must run once, in the runner.
+// E2E_SKIP_RESET=1 keeps the current local database (faster when rerunning one spec).
 if (!process.env.E2E_DB_RESET_DONE && !process.env.E2E_SKIP_RESET) {
   execFileSync(python, [path.join(__dirname, "e2e", "reset_db.py")], {
     cwd: repoRoot,

@@ -23,7 +23,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import urlparse
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
 BASE = f"http://127.0.0.1:{PORT}"
@@ -107,7 +107,7 @@ def _kind(system: str, stream: bool) -> str:
 
 def _fenced(user: str, label: str) -> str:
     """The text inside the untrusted fence that follows `label` in the user message."""
-    match = re.search(re.escape(label) + r"\s*<untrusted_web_content>\n(.*?)\n</untrusted_web_content>", user, re.S)
+    match = re.search(re.escape(label) + r"\s*<untrusted_web_content>\n(.*?)\n</untrusted_web_content>", user, re.DOTALL)
     return match.group(1) if match else ""
 
 
@@ -137,7 +137,7 @@ def _answer(kind: str, user: str) -> dict:
     if kind == "pricing":
         plans = [{"plan": name.title(), "price": float(price) if price else None, "currency": "USD" if price else None,
                   "billing_period": "month" if price else None, "unit": "seat" if price else None}
-                 for name, price in re.findall(r"(\w+) plan: (?:\$(\d+)|contact sales)", user, re.I)]
+                 for name, price in re.findall(r"(\w+) plan: (?:\$(\d+)|contact sales)", user, re.IGNORECASE)]
         return {"plans": plans}
     if kind in ("baseline", "change"):
         content = _fenced(user, "NEW CONTENT:" if kind == "change" else "CURRENT CONTENT:")
@@ -176,16 +176,19 @@ class Handler(BaseHTTPRequestHandler):
         except ConnectionError:  # a client (Chromium, requests) hung up early; not a test failure
             pass
 
-    def _send(self, status: int, body: bytes | str, content_type: str = "application/json") -> None:
-        data = body.encode("utf-8") if isinstance(body, str) else body
+    def _send(self, status: int, body: str, content_type: str = "application/json",
+              headers: dict[str, str] | None = None) -> None:
+        data = body.encode("utf-8")
         self.send_response(status)
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
-    def _json(self, status: int, payload: object) -> None:
-        self._send(status, json.dumps(payload))
+    def _json(self, status: int, payload: object, headers: dict[str, str] | None = None) -> None:
+        self._send(status, json.dumps(payload), headers=headers)
 
     def _body(self) -> dict:
         length = int(self.headers.get("Content-Length") or 0)
@@ -206,11 +209,6 @@ class Handler(BaseHTTPRequestHandler):
         if page is None:
             return self._send(404, "not found", "text/plain")
         return self._send(200, page, "text/plain" if url.path.endswith(".txt") else "text/html; charset=utf-8")
-
-    def do_HEAD(self) -> None:
-        self.send_response(200 if urlparse(self.path).path in _pages else 404)
-        self.send_header("Content-Length", "0")
-        self.end_headers()
 
     def do_POST(self) -> None:
         global _pages
@@ -268,16 +266,8 @@ class Handler(BaseHTTPRequestHandler):
                     status = failure["status"]
                     break
         if status:
-            headers_error = {"error": {"message": "Rate limit reached. Please try again in 30s.", "type": "tokens"}}
-            self.send_response(status)
-            payload = json.dumps(headers_error).encode()
-            self.send_header("Content-Type", "application/json")
-            if status == 429:
-                self.send_header("retry-after", "30")
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
-            return
+            error = {"error": {"message": "Rate limit reached. Please try again in 30s.", "type": "tokens"}}
+            return self._json(status, error, {"retry-after": "30"} if status == 429 else {})
         if stream:
             return self._stream(_chat_answer(messages))
         content = json.dumps(_answer(kind, user))

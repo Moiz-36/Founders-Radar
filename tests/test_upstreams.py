@@ -1,29 +1,15 @@
-"""Every outside service the backend calls (Groq, Tavily, Yahoo, HN) can be pointed somewhere
-else with an env var, so the end-to-end tests run against a local fake instead of paying for
-real AI and search calls (find.md section 6). With the env var unset, the real URL is used."""
+"""Outside services can be pointed at a local fake (the end-to-end tests do), and fixture sites
+on 127.0.0.1 can be fetched locally without reopening the SSRF guard (find.md #7) in production."""
 
-import pytest
-
-from backend import llm
 from backend.collectors import base
-from backend.discovery import search
-from backend.market import stocks
+from backend.settings import env_url
 
 
-@pytest.mark.parametrize(
-    ("getter", "env_name", "default"),
-    [
-        (llm.groq_base_url, "GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
-        (search.tavily_search_url, "TAVILY_SEARCH_URL", "https://api.tavily.com/search"),
-        (stocks.yahoo_chart_url, "YAHOO_CHART_URL", "https://query1.finance.yahoo.com/v8/finance/chart/{ticker}"),
-        (base.hn_search_by_date_url, "HN_SEARCH_BY_DATE_URL", "https://hn.algolia.com/api/v1/search_by_date"),
-    ],
-)
-def test_upstream_url_defaults_and_override(monkeypatch, getter, env_name, default):
-    monkeypatch.delenv(env_name, raising=False)
-    assert getter() == default
-    monkeypatch.setenv(env_name, "http://127.0.0.1:9999/fake")
-    assert getter() == "http://127.0.0.1:9999/fake"
+def test_env_url_defaults_and_override(monkeypatch):
+    monkeypatch.delenv("SOME_SERVICE_URL", raising=False)
+    assert env_url("SOME_SERVICE_URL", "https://real.example/api") == "https://real.example/api"
+    monkeypatch.setenv("SOME_SERVICE_URL", "http://127.0.0.1:9999/fake")
+    assert env_url("SOME_SERVICE_URL", "https://real.example/api") == "http://127.0.0.1:9999/fake"
 
 
 def test_loopback_refused_without_allowlist(monkeypatch):
