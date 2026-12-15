@@ -1,6 +1,6 @@
 # Founder's Radar
 
-**Live:** [founders-radar-bpr6axidl-mmoizmaredia-7856.vercel.app](https://founders-radar-bpr6axidl-mmoizmaredia-7856.vercel.app)
+**Live:** [founders-radar-mmoizmaredia-7856.vercel.app](https://founders-radar-mmoizmaredia-7856.vercel.app)
 
 A market-intelligence platform that tracks a company's competitors — pricing, features, hiring, press, review-site ratings, and community buying-intent chatter — and turns detected changes into a designed report, on a schedule, per company.
 
