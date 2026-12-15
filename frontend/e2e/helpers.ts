@@ -47,7 +47,7 @@ export type SeededCompany = { companyId: string; competitorIds: string[] };
 /** A company owned by `user` with competitors whose sources point at the fixture sites. */
 export async function seedCompany(
   user: TestUser,
-  opts: { name?: string; competitors?: { slug: string; name: string; pricingPath?: string }[] } = {}
+  opts: { name?: string; competitors?: { slug: "acme" | "zenta"; name: string; pricingPath?: string }[] } = {}
 ): Promise<SeededCompany> {
   const { data: company, error } = await admin
     .from("target_companies")
@@ -60,7 +60,7 @@ export async function seedCompany(
   for (const c of competitors) {
     const { data: row, error: cErr } = await admin
       .from("competitors")
-      .insert({ target_company_id: company.id, name: c.name, website: `${E2E.fakeUrl}/sites/${c.slug}/` })
+      .insert({ target_company_id: company.id, name: c.name, website: `${E2E.siteUrl(c.slug)}/` })
       .select()
       .single();
     if (cErr) throw cErr;
@@ -68,7 +68,7 @@ export async function seedCompany(
     const { error: sErr } = await admin.from("sources").insert({
       competitor_id: row.id,
       source_type: "pricing",
-      url: `${E2E.fakeUrl}${c.pricingPath ?? `/sites/${c.slug}/pricing`}`,
+      url: c.pricingPath ? `${E2E.fakeUrl}${c.pricingPath}` : `${E2E.siteUrl(c.slug)}/pricing`,
     });
     if (sErr) throw sErr;
   }

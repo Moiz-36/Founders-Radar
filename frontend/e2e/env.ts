@@ -13,4 +13,9 @@ export const E2E = {
     "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU",
   sharedSecret: "e2e-shared-secret",
   demoEmail: "demo@e2e.test",
+  /** Fixture competitor site, each on its own port (see SITE_PORTS in fake_upstream.py). */
+  siteUrl(slug: "northstar" | "acme" | "zenta"): string {
+    const port = 8766 + ["northstar", "acme", "zenta"].indexOf(slug);
+    return `http://127.0.0.1:${port}/sites/${slug}`;
+  },
 };

@@ -12,7 +12,7 @@ Tests steer it through /__control/*:
   POST /__control/fail            {"kind": "chat", "status": 429, "times": 1}
   GET  /__control/calls           every LLM call so far: [{"kind", "messages"}]
 
-Run: python fake_upstream.py [port]   (default 8765)
+Run: python fake_upstream.py [port]   (default 8765; fixture sites on the next three ports)
 """
 
 import json
@@ -36,6 +36,14 @@ SITES = {
     "acme": {"name": "Acme Boards", "about": "Acme Boards sells kanban boards for software teams."},
     "zenta": {"name": "Zenta Plan", "about": "Zenta Plan sells roadmap planning software for product teams."},
 }
+# Each fixture site gets its own port, so each has its own "domain": discovery drops results on
+# the tracked company's own domain, which would otherwise be every result.
+SITE_PORTS = {slug: PORT + 1 + i for i, slug in enumerate(SITES)}
+
+
+def site_url(slug: str) -> str:
+    """Base URL of a fixture site, e.g. http://127.0.0.1:8766/sites/acme"""
+    return f"http://127.0.0.1:{SITE_PORTS[slug]}/sites/{slug}"
 
 
 def default_pages() -> dict[str, str]:
@@ -108,14 +116,14 @@ def _answer(kind: str, user: str) -> dict:
     if kind == "competitors":
         named = _site_for(user.split("\n", 1)[0]) or ""
         return {"competitors": [
-            {"name": site["name"], "website": f"{BASE}/sites/{slug}/", "confidence": "high" if slug == "acme" else "medium"}
+            {"name": site["name"], "website": f"{site_url(slug)}/", "confidence": "high" if slug == "acme" else "medium"}
             for slug, site in SITES.items() if slug not in ("northstar", named)
         ]}
     if kind == "sources":
         slug = _site_for(user.split("\n", 1)[0])
         if not slug:
             return {"pricing": None, "feature": None, "job_posting": None, "review": None}
-        return {"pricing": f"{BASE}/sites/{slug}/pricing", "feature": f"{BASE}/sites/{slug}/changelog",
+        return {"pricing": f"{site_url(slug)}/pricing", "feature": f"{site_url(slug)}/changelog",
                 "job_posting": None, "review": None}
     if kind == "funding":
         urls = re.findall(r"\((http[^)]+/funding)\)", user)
@@ -159,6 +167,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, *args) -> None:  # keep test output readable
         pass
+
+    def handle(self) -> None:
+        try:
+            super().handle()
+        except ConnectionError:  # a client (Chromium, requests) hung up early; not a test failure
+            pass
 
     def _send(self, status: int, body: bytes | str, content_type: str = "application/json") -> None:
         data = body.encode("utf-8") if isinstance(body, str) else body
@@ -225,13 +239,13 @@ class Handler(BaseHTTPRequestHandler):
         slug = _site_for(query)
         results = []
         if "funding" in query.lower() and slug:
-            results.append({"title": f"{SITES[slug]['name']} raises Series A", "url": f"{BASE}/sites/{slug}/funding",
+            results.append({"title": f"{SITES[slug]['name']} raises Series A", "url": f"{site_url(slug)}/funding",
                             "content": f"{SITES[slug]['name']} raised a Series A of $12,000,000."})
         elif "competitors" in query.lower() or "alternatives" in query.lower() or "software" in query.lower():
-            results = [{"title": f"{site['name']} – {site['about']}", "url": f"{BASE}/sites/{s}/", "content": site["about"]}
+            results = [{"title": f"{site['name']} - {site['about']}", "url": f"{site_url(s)}/", "content": site["about"]}
                        for s, site in SITES.items() if s != "northstar"]
         elif slug:
-            results.append({"title": f"{SITES[slug]['name']} pricing", "url": f"{BASE}/sites/{slug}/pricing",
+            results.append({"title": f"{SITES[slug]['name']} pricing", "url": f"{site_url(slug)}/pricing",
                             "content": "Plans and pricing."})
         return self._json(200, {"results": results})
 
@@ -290,5 +304,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print(f"fake upstream listening on {BASE}", flush=True)
+    for port in SITE_PORTS.values():
+        threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever, daemon=True).start()
+    print(f"fake upstream listening on {BASE}, fixture sites on ports {sorted(SITE_PORTS.values())}", flush=True)
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()

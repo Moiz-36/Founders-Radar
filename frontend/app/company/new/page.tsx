@@ -322,6 +322,7 @@ export default function NewCompanyPage() {
               </div>
               <input
                 className={inputClass}
+                aria-label={`Competitor ${ci + 1} name`}
                 required
                 value={competitor.name}
                 onChange={(e) => updateCompetitorAt(ci, { name: e.target.value })}
@@ -342,6 +343,7 @@ export default function NewCompanyPage() {
               <label className={`${labelClass} mt-4`}>Website (optional)</label>
               <input
                 className={inputClass}
+                aria-label={`Competitor ${ci + 1} website`}
                 value={competitor.website}
                 onChange={(e) => updateCompetitorAt(ci, { website: e.target.value })}
               />
@@ -377,6 +379,7 @@ export default function NewCompanyPage() {
                         <div className="flex flex-wrap items-center gap-2">
                           <select
                             className={`${inputClass} w-36 shrink-0`}
+                            aria-label={`Competitor ${ci + 1} source ${si + 1} type`}
                             value={source.source_type}
                             onChange={(e) => updateSource(ci, si, { source_type: e.target.value as SourceType })}
                           >
@@ -388,6 +391,7 @@ export default function NewCompanyPage() {
                           </select>
                           <input
                             className={`${inputClass} flex-1`}
+                            aria-label={`Competitor ${ci + 1} source ${si + 1} link`}
                             placeholder={
                               SEARCH_TERM_TYPES.includes(source.source_type) ? "Search term (e.g. company name)" : "https://..."
                             }
