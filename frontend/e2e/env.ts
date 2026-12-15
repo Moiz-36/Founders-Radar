@@ -2,7 +2,9 @@
 // `supabase start` uses for its local stack (printed by `npx supabase status`): they only work
 // against 127.0.0.1 and are not secrets.
 export const E2E = {
-  appUrl: "http://127.0.0.1:3100",
+  // localhost, not 127.0.0.1: Next dev reports its host as localhost, so redirects built from
+  // request.url go there, and cookies set on 127.0.0.1 would not follow.
+  appUrl: "http://localhost:3100",
   backendUrl: "http://127.0.0.1:8001",
   fakeUrl: "http://127.0.0.1:8765",
   supabaseUrl: "http://127.0.0.1:54321",

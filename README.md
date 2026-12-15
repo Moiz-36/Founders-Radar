@@ -69,6 +69,15 @@ cd frontend
 npm install
 cp .env.local.example .env.local
 npm run dev
+
+# End-to-end tests (Playwright). Needs Docker for a local Supabase. Each run wipes and rebuilds
+# that local database from infra/sql/schema.sql, then starts the backend, the frontend and a
+# fake AI/search server (frontend/e2e/fake_upstream.py), so no real Groq or Tavily call is made.
+npx supabase start -x studio,imgproxy,edge-runtime,logflare,vector,supavisor,storage-api,realtime,postgres-meta   # repo root, once
+cd frontend
+npx playwright install chromium   # once
+npm run e2e          # all tests
+npm run e2e:smoke    # the quick @smoke subset
 ```
 
 No OpenAI account needed — embeddings run locally via `sentence-transformers` at zero cost.

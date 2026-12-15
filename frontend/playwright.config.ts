@@ -65,7 +65,7 @@ export default defineConfig({
       reuseExistingServer: false,
     },
     {
-      command: "npx next dev -p 3100 -H 127.0.0.1",
+      command: "npx next dev -p 3100",
       url: `${E2E.appUrl}/login`,
       env: {
         NEXT_DIST_DIR: ".next-e2e",
