@@ -102,6 +102,9 @@ class _FakeStreamClient:
         self.chat = self
         self.completions = self
 
+    def with_options(self, **kwargs):
+        return self
+
     def create(self, **kwargs):
         outcome = self.outcomes.pop(0)
         if isinstance(outcome, Exception):
@@ -128,4 +131,44 @@ def test_chat_stream_does_not_wait_longer_than_its_budget(monkeypatch):
     monkeypatch.setattr(llm, "get_client", lambda: _FakeStreamClient(rate_limit_error("try again in 40s")))
     with pytest.raises(RateLimitError):
         list(llm.stream_text([], max_tokens=10, max_wait_seconds=20))
+    assert sleeps == []
+
+
+def _real_client_answering_429(monkeypatch, retry_after: str) -> list[httpx.Request]:
+    """get_client() returns a real OpenAI client whose HTTP layer always answers 429. The SDK's
+    own retry logic then runs for real, which the fake clients above skip."""
+    from openai import OpenAI
+
+    requests_seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests_seen.append(request)
+        return httpx.Response(429, headers={"retry-after": retry_after},
+                              json={"error": {"message": f"Rate limit reached. Please try again in {retry_after}s."}})
+
+    client = OpenAI(api_key="x", base_url="http://groq.test/v1", http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(llm, "get_client", lambda: client)
+    return requests_seen
+
+
+def test_chat_stream_budget_is_not_spent_inside_the_sdk(monkeypatch):
+    # Found by the end-to-end tests: the OpenAI SDK retries a 429 twice by itself, sleeping for
+    # Groq's retry-after (up to 60s) each time, before stream_text's own 20s budget is checked.
+    # A chat user then waited about a minute for "the AI is busy".
+    sleeps = []
+    monkeypatch.setattr(llm.time, "sleep", sleeps.append)
+    requests_seen = _real_client_answering_429(monkeypatch, "30")
+    with pytest.raises(RateLimitError):
+        list(llm.stream_text([{"role": "user", "content": "hi"}], max_tokens=10, max_wait_seconds=20))
+    assert len(requests_seen) == 1
+    assert sleeps == []
+
+
+def test_wait_budget_is_not_spent_inside_the_sdk(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(llm.time, "sleep", sleeps.append)
+    requests_seen = _real_client_answering_429(monkeypatch, "30")
+    with llm.wait_budget(20), pytest.raises(RateLimitError):
+        llm.complete_json("system", "user")
+    assert len(requests_seen) == 1
     assert sleeps == []

@@ -103,6 +103,14 @@ def wait_budget(seconds: float) -> Iterator[None]:
         _wait_budget.reset(token)
 
 
+def _client_for_budget(budgeted: bool) -> OpenAI:
+    """The OpenAI SDK retries a 429 twice by itself, sleeping for Groq's retry-after (up to 60s)
+    each time. Under a wait budget that sleep would happen before the budget is checked, so a
+    caller with a time limit gets a client that leaves every retry to the code here."""
+    client = get_client()
+    return client.with_options(max_retries=0) if budgeted else client
+
+
 def complete_json(system_prompt: str, user_message: str, max_tokens: int = 2048) -> dict:
     """One JSON-mode completion, parsed. Raises on an empty or non-JSON answer rather than
     returning something partial — callers decide how to degrade. Waits out Groq's per-minute
@@ -126,7 +134,7 @@ def complete_json(system_prompt: str, user_message: str, max_tokens: int = 2048)
 
 
 def _complete_json_once(system_prompt: str, user_message: str, max_tokens: int) -> dict:
-    response = get_client().chat.completions.create(
+    response = _client_for_budget(_wait_budget.get() is not None).chat.completions.create(
         model=MODEL,
         max_tokens=max_tokens,
         response_format={"type": "json_object"},
@@ -149,7 +157,7 @@ def stream_text(messages: list[dict], max_tokens: int, max_wait_seconds: float =
     budget = max_wait_seconds
     for attempt in range(RATE_LIMIT_RETRIES + 1):
         try:
-            stream = get_client().chat.completions.create(
+            stream = _client_for_budget(True).chat.completions.create(
                 model=MODEL,
                 max_tokens=max_tokens,
                 extra_body={"reasoning_effort": "low"},
