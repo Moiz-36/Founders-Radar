@@ -2,6 +2,7 @@
 
 import hashlib
 import ipaddress
+import os
 import re
 import socket
 import time
@@ -31,6 +32,20 @@ MAX_REDIRECTS = 5
 _robots_cache: dict[str, tuple[float, RobotFileParser]] = {}
 
 
+def hn_search_by_date_url() -> str:
+    """HN_SEARCH_BY_DATE_URL env var if set (the end-to-end tests point it at a local fake)."""
+    return os.environ.get("HN_SEARCH_BY_DATE_URL") or HN_SEARCH_BY_DATE_URL
+
+
+def _allowed_test_hosts() -> set[str]:
+    """Hosts named in FETCH_ALLOW_HOSTS may be fetched even though they are not public: the
+    end-to-end tests serve fixture competitor sites on 127.0.0.1. Ignored on Cloud Run
+    (K_SERVICE set), so a stray setting there can't reopen find.md #7."""
+    if os.environ.get("K_SERVICE"):
+        return set()
+    return {host.strip().lower() for host in os.environ.get("FETCH_ALLOW_HOSTS", "").split(",") if host.strip()}
+
+
 def is_public_http_url(url: str) -> bool:
     """True only for an http(s) URL whose host resolves exclusively to public internet
     addresses. Source URLs are typed in by users and fetched from inside Cloud Run, so without
@@ -43,6 +58,8 @@ def is_public_http_url(url: str) -> bool:
         return False
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         return False
+    if parsed.hostname.lower() in _allowed_test_hosts():
+        return True
     try:
         answers = socket.getaddrinfo(parsed.hostname, parsed.port or 443, proto=socket.IPPROTO_TCP)
     except (socket.gaierror, UnicodeError, ValueError):
@@ -240,7 +257,7 @@ class HackerNewsCollector(BaseCollector):
     hits_per_query = 20
 
     def _robots_check_url(self) -> str:
-        return HN_SEARCH_BY_DATE_URL
+        return hn_search_by_date_url()
 
     def queries(self) -> list[str]:
         return [self.url]
@@ -250,7 +267,7 @@ class HackerNewsCollector(BaseCollector):
         seen: set[str] = set()
         for query in self.queries():
             params = urlencode({"query": query, "tags": self.tags, "hitsPerPage": self.hits_per_query})
-            response = self._get(url=f"{HN_SEARCH_BY_DATE_URL}?{params}")
+            response = self._get(url=f"{hn_search_by_date_url()}?{params}")
             for hit in response.json().get("hits", []):
                 object_id = str(hit.get("objectID", ""))
                 text = (hit.get("title") or hit.get("comment_text") or "").strip()

@@ -16,6 +16,11 @@ MIN_DELAY_SECONDS = 0.5
 _last_request_at: float | None = None
 
 
+def tavily_search_url() -> str:
+    """TAVILY_SEARCH_URL env var if set (the end-to-end tests point it at a local fake)."""
+    return os.environ.get("TAVILY_SEARCH_URL") or TAVILY_SEARCH_URL
+
+
 @dataclass
 class SearchResult:
     title: str
@@ -51,7 +56,7 @@ def web_search(query: str, count: int = 5, include_domains: list[str] | None = N
 
     _respect_rate_limit()
     response = requests.post(
-        TAVILY_SEARCH_URL,
+        tavily_search_url(),
         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
         json=body,
         timeout=REQUEST_TIMEOUT,

@@ -13,6 +13,10 @@ venv/
 # Node / Next.js
 node_modules/
 frontend/.next/
+frontend/.next-e2e/
+frontend/test-results/
+frontend/playwright-report/
+frontend/e2e/.auth/
 frontend/out/
 frontend/.vercel/
 frontend/tsconfig.tsbuildinfo
@@ -30,3 +34,7 @@ Thumbs.db
 
 # Logs
 *.log
+
+# Local Supabase CLI state
+supabase/.temp/
+supabase/.branches/

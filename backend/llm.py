@@ -27,6 +27,11 @@ logger = logging.getLogger(__name__)
 MODEL = "openai/gpt-oss-120b"
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 
+
+def groq_base_url() -> str:
+    """GROQ_BASE_URL env var if set (the end-to-end tests point it at a local fake), else Groq."""
+    return os.environ.get("GROQ_BASE_URL") or GROQ_BASE_URL
+
 # Groq's free tier caps tokens per minute (8,000 for this model), so a burst of calls — e.g.
 # source discovery for several competitors — gets 429s that say how long to wait ("try again
 # in 40.6s"). The SDK's own retries back off for about a second, far too short for a
@@ -61,7 +66,7 @@ _client: OpenAI | None = None
 def get_client() -> OpenAI:
     global _client
     if _client is None:
-        _client = OpenAI(api_key=os.environ["GROQ_API_KEY"], base_url=GROQ_BASE_URL)
+        _client = OpenAI(api_key=os.environ["GROQ_API_KEY"], base_url=groq_base_url())
     return _client
 
 
