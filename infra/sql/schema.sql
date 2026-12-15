@@ -72,15 +72,9 @@ CREATE TABLE reports (
 -- once `snapshots` has enough rows (thousands+) for an approximate index to actually pay off —
 -- size `lists` to roughly sqrt(row count) at that point, not a fixed guess.
 
--- The frontend reads reports/signals with the public anon key (see docs/07-frontend.md) —
--- Supabase enables RLS by default with zero policies, which silently returns no rows
--- rather than erroring. Single-user portfolio project, no sensitive data, so a public
--- read-only policy is enough; all writes go through the pipeline's direct DB connection
--- (DATABASE_URL), not the anon key, so anon gets SELECT only.
+-- Read access to reports/signals is granted by the owner/shared policies further down.
 ALTER TABLE reports ENABLE ROW LEVEL SECURITY;
 ALTER TABLE signals ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "public read access" ON reports FOR SELECT USING (true);
-CREATE POLICY "public read access" ON signals FOR SELECT USING (true);
 
 -- v2 multi-tenancy (docs/09-v2-plan.md, Phase 1). Run against the existing live project —
 -- this file stays append-only/cumulative rather than a separate migrations folder, matching
@@ -204,7 +198,7 @@ BEGIN
     );
     RETURN new;
 END;
-$func$ LANGUAGE plpgsql SECURITY DEFINER;
+$func$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
 CREATE TRIGGER on_auth_user_created
@@ -237,11 +231,7 @@ DROP POLICY IF EXISTS "owner full access" ON dashboard_widgets;
 CREATE POLICY "owner full access" ON dashboard_widgets
     FOR ALL USING (owner_id = auth.uid()) WITH CHECK (owner_id = auth.uid());
 
--- Report sharing (Google-Drive style): a report is private by default (owner only); the
--- owner can flip it public (anyone with the link) or invite specific people by email. This
--- replaces the old "public read access using (true)" policy on reports/signals, which made
--- every report world-readable via the anon key regardless of link possession — harmless for
--- the single-tenant ComplyDo pilot, a real gap once real users' competitive data is at stake.
+-- Report sharing: private by default; the owner can make a report public or invite people by email.
 ALTER TABLE reports ADD COLUMN IF NOT EXISTS visibility TEXT NOT NULL DEFAULT 'private'
     CHECK (visibility IN ('private', 'public'));
 
@@ -295,6 +285,7 @@ CREATE POLICY "report owner manages shares" ON report_shares
 
 -- Two permissive SELECT policies on reports (Postgres ORs them): the owner always sees their
 -- own reports; everyone else needs the report to be public or themselves invited.
+-- Removes an allow-all policy that older versions of this file created.
 DROP POLICY IF EXISTS "public read access" ON reports;
 
 DROP POLICY IF EXISTS "owner read access" ON reports;

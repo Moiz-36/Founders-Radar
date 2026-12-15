@@ -146,3 +146,29 @@ def test_source_type_constraint_matches_collectors(db_conn, world):
     with pytest.raises(psycopg.errors.CheckViolation):
         db_conn.execute("INSERT INTO sources (competitor_id, source_type, url) VALUES (%s, 'tiktok', 'u')",
                         (world["competitor"],))
+
+
+def test_schema_sql_never_creates_an_open_policy():
+    # Review: schema.sql created "public read access ... USING (true)" and only dropped it
+    # 200 lines later. Anyone (or any scanner) reading the file saw an allow-all policy.
+    import re
+
+    from tests.conftest import SCHEMA_SQL
+    assert not re.search(r"USING\s*\(\s*true\s*\)", SCHEMA_SQL.read_text(encoding="utf-8"), re.IGNORECASE)
+
+
+def test_no_policy_lets_every_row_through(db_conn):
+    rows = db_conn.execute(
+        "SELECT tablename, policyname FROM pg_policies WHERE qual = 'true' OR with_check = 'true'").fetchall()
+    assert rows == []
+
+
+def test_security_definer_functions_pin_search_path(db_conn):
+    # A SECURITY DEFINER function without a fixed search_path can be tricked into running a
+    # caller's look-alike object with the owner's rights (Supabase's security advisor flags it).
+    unpinned = db_conn.execute(
+        "SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+        "WHERE n.nspname = 'public' AND p.prosecdef "
+        "AND NOT EXISTS (SELECT 1 FROM unnest(coalesce(p.proconfig, '{}')) c WHERE c LIKE 'search_path=%')"
+    ).fetchall()
+    assert unpinned == []
