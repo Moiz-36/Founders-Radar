@@ -91,9 +91,13 @@ export function pricingPage(title: string, plans: [string, number | null][]): st
   return `<html><head><title>${title}</title></head><body><h1>${title}</h1>${rows}</body></html>`;
 }
 
-/** Forces the next `times` fake-Groq calls of `kind` ("chat", "pricing", ...) to fail. */
-export async function failLlm(kind: string, status: number, times = 1): Promise<void> {
-  await fetch(`${E2E.fakeUrl}/__control/fail`, { method: "POST", body: JSON.stringify({ kind, status, times }) });
+/** Forces the next `times` fake-Groq calls of `kind` ("chat", "pricing", ...) whose messages
+ * contain `match` to fail. Use a unique `match`: tests run in parallel against one fake. */
+export async function failLlm(kind: string, match: string, status: number, times = 1): Promise<void> {
+  await fetch(`${E2E.fakeUrl}/__control/fail`, {
+    method: "POST",
+    body: JSON.stringify({ kind, match, status, times }),
+  });
 }
 
 /** Every call the fake Groq has received: [{ kind, messages }]. */
@@ -121,4 +125,22 @@ export async function waitForRunToFinish(companyId: string, timeoutMs = 120_000)
       { timeout: timeoutMs, intervals: [1000] }
     )
     .not.toBe("running");
+}
+
+/** A report row for `companyId`, inserted directly (no pipeline run). */
+export async function seedReport(companyId: string, headline = uniq("Seeded report")): Promise<string> {
+  const { data, error } = await admin
+    .from("reports")
+    .insert({
+      target_company_id: companyId,
+      week_start: "2026-12-01",
+      week_end: "2026-12-08",
+      headline,
+      executive_summary: "Seeded for an end-to-end test.",
+      signal_ids: [],
+    })
+    .select("id")
+    .single();
+  if (error) throw error;
+  return data.id;
 }

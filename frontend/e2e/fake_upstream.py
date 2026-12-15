@@ -9,7 +9,9 @@ on them: the analyst fake quotes the page it was given, so the grounding validat
 Tests steer it through /__control/*:
   POST /__control/reset           restore default pages, clear the call log and failures
   POST /__control/page            {"path": "/sites/acme/pricing", "body": "<html>..."}
-  POST /__control/fail            {"kind": "chat", "status": 429, "times": 1}
+  POST /__control/fail            {"kind": "chat", "match": "text", "status": 429, "times": 1}
+                                  (only calls whose messages contain "match" fail, so tests
+                                  running in parallel don't hit each other's failures)
   GET  /__control/calls           every LLM call so far: [{"kind", "messages"}]
 
 Run: python fake_upstream.py [port]   (default 8765; fixture sites on the next three ports)
@@ -72,7 +74,7 @@ def default_pages() -> dict[str, str]:
 _lock = threading.Lock()
 _pages = default_pages()
 _calls: list[dict] = []
-_failures: dict[str, list[int]] = {}  # kind -> remaining forced HTTP statuses
+_failures: list[dict] = []  # {"kind", "match", "status", "times"}
 
 
 def _site_for(text: str) -> str | None:
@@ -226,7 +228,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True})
         if url.path == "/__control/fail":
             with _lock:
-                _failures[body["kind"]] = [int(body.get("status", 500))] * int(body.get("times", 1))
+                _failures.append({"kind": body["kind"], "match": str(body.get("match", "")),
+                                  "status": int(body.get("status", 500)), "times": int(body.get("times", 1))})
             return self._json(200, {"ok": True})
         if url.path == "/tavily":
             return self._tavily(body)
@@ -257,8 +260,13 @@ class Handler(BaseHTTPRequestHandler):
         kind = _kind(system, stream)
         with _lock:
             _calls.append({"kind": kind, "messages": messages})
-            forced = _failures.get(kind)
-            status = forced.pop(0) if forced else None
+            status = None
+            text = json.dumps(messages)
+            for failure in _failures:
+                if failure["kind"] == kind and failure["times"] > 0 and failure["match"] in text:
+                    failure["times"] -= 1
+                    status = failure["status"]
+                    break
         if status:
             headers_error = {"error": {"message": "Rate limit reached. Please try again in 30s.", "type": "tokens"}}
             self.send_response(status)
