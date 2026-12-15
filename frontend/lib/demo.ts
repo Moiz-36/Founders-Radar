@@ -64,17 +64,25 @@ export async function startDemoSession(deps: {
   timeoutMs?: number;
 }): Promise<DemoSessionResult> {
   if (!deps.limiter.allow(deps.ip)) return { ok: false, status: 429 };
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), deps.timeoutMs ?? 20_000);
-  const tokenHash = await deps
-    .fetchToken(controller.signal)
-    .catch(() => null)
-    .finally(() => clearTimeout(timer));
-  if (controller.signal.aborted) return { ok: false, status: 503 };
-  if (!tokenHash) return { ok: false, status: 503 };
-  const { error } = await deps.verify(tokenHash);
-  return error ? { ok: false, status: 503 } : { ok: true };
+  // Supabase keeps one pending sign-in token per user: when two visitors start the demo at once,
+  // the later token replaces the earlier one and its verify fails. A fresh token, after a short
+  // random pause so the two visitors don't collide again, almost always succeeds.
+  for (let attempt = 1; attempt <= DEMO_SIGN_IN_ATTEMPTS; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), deps.timeoutMs ?? 20_000);
+    const tokenHash = await deps
+      .fetchToken(controller.signal)
+      .catch(() => null)
+      .finally(() => clearTimeout(timer));
+    if (controller.signal.aborted || !tokenHash) return { ok: false, status: 503 };
+    const { error } = await deps.verify(tokenHash);
+    if (!error) return { ok: true };
+    if (attempt < DEMO_SIGN_IN_ATTEMPTS) await new Promise((r) => setTimeout(r, 50 + Math.random() * 200));
+  }
+  return { ok: false, status: 503 };
 }
+
+const DEMO_SIGN_IN_ATTEMPTS = 3;
 
 interface SessionClient {
   auth: { getSession: () => PromiseLike<{ data: { session: { user: { id: string } } | null } }> };

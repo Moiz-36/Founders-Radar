@@ -68,6 +68,28 @@ describe("startDemoSession", () => {
   });
 });
 
+describe("startDemoSession with simultaneous visitors", () => {
+  // Found by the end-to-end tests: Supabase keeps one pending sign-in token per user, so when two
+  // visitors click "Try the demo" at once, the second token replaces the first and the first
+  // visitor's verify fails ("Email link is invalid or has expired").
+  it("gets a fresh token and tries again when Supabase rejects the first", async () => {
+    const tokens = ["replaced", "fresh"];
+    const fetchToken = vi.fn(async () => tokens.shift() ?? null);
+    const verify = vi.fn(async (hash: string) => ({ error: hash === "replaced" ? { message: "expired" } : null }));
+    const result = await startDemoSession({ ip: "r1", limiter: createIpLimiter(5, 60_000), fetchToken, verify });
+    expect(result).toEqual({ ok: true });
+    expect(verify).toHaveBeenLastCalledWith("fresh");
+  });
+
+  it("stops after a few attempts and counts as one sign-in for the address limit", async () => {
+    const verify = vi.fn(async () => ({ error: { message: "expired" } }));
+    const limiter = createIpLimiter(1, 60_000);
+    const result = await startDemoSession({ ip: "r2", limiter, fetchToken: async () => "t", verify });
+    expect(result).toEqual({ ok: false, status: 503 });
+    expect(verify).toHaveBeenCalledTimes(3);
+  });
+});
+
 describe("startDemoSession time limit", () => {
   it("gives up on a backend that doesn't answer in time, instead of hanging the sign-in", async () => {
     let aborted = false;
