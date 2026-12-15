@@ -22,7 +22,8 @@ export function parseListSnapshot(content: string): ListSnapshotItem[] | null {
   ITEM_RE.lastIndex = 0;
   while ((match = ITEM_RE.exec(content)) !== null) {
     const rawTitle = match[1].replace(/^\[hn\]\s*/i, "").trim();
-    const url = match[2] && match[2] !== "" ? match[2] : null;
+    // Scraped text: only real web links become clickable.
+    const url = match[2] && /^https?:\/\//i.test(match[2]) ? match[2] : null;
     items.push({
       title: rawTitle,
       url,

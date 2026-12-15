@@ -16,6 +16,8 @@ from datetime import date, datetime, timezone
 
 import requests
 
+from backend.settings import env_url
+
 YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{ticker}"
 # Yahoo rejects requests without a browser-like User-Agent.
 USER_AGENT = "Mozilla/5.0 (compatible; FoundersRadar/0.1)"
@@ -83,7 +85,7 @@ def fetch_price_history(ticker: str) -> PriceHistory:
         return cached[1]
 
     response = requests.get(
-        YAHOO_CHART_URL.format(ticker=symbol),
+        env_url("YAHOO_CHART_URL", YAHOO_CHART_URL).format(ticker=symbol),
         params={"range": HISTORY_RANGE, "interval": "1d"},
         headers={"User-Agent": USER_AGENT},
         timeout=REQUEST_TIMEOUT,

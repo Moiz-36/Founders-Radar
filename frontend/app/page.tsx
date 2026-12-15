@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { MarketingShell } from "@/components/MarketingShell";
+import { TryDemoButton } from "@/components/TryDemoButton";
 
 const FEATURES = [
   {
@@ -155,6 +156,7 @@ export default function LandingPage() {
             >
               Sign in
             </Link>
+            <TryDemoButton />
           </div>
         </div>
         <HeroPreviewPanel />

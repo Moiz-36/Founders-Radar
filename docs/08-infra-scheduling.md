@@ -30,7 +30,7 @@ A second, unrelated reason the deploy can't be a plain `gcloud functions deploy 
      --set-env-vars=GROQ_API_KEY=<key>,TAVILY_API_KEY=<key>,DATABASE_URL=<url> \
      --memory=2Gi --cpu=2 --timeout=3600s
    ```
-   `--timeout=3600s`: the daily pass runs every due company in one request; `backend/main.py` stops starting new ones after `PIPELINE_TIME_BUDGET_SECONDS` (default 2700) so it always finishes in time.
+   `--timeout=3600s`: the daily pass runs every due company in one request; `backend/main.py` stops starting new ones after `PIPELINE_TIME_BUDGET_SECONDS` (default 1500) so it answers within Cloud Scheduler's 30-minute attempt deadline; see `infra/scheduler_config.yaml` for the retry settings.
    `--memory=2Gi --cpu=2`, not the `1Gi` an earlier version of this doc recommended — see the Status section below for why.
 3. Grant a dedicated service account `roles/run.invoker` on that service, then create the Cloud Scheduler job with OIDC auth pointed at it — full command in the comment block at the top of `infra/scheduler_config.yaml`.
 4. Fill in the real Cloud Run service URL and invoker service account email in `scheduler_config.yaml` once known.

@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.db.models import Snapshot, Source
-from backend.llm import complete_json
+from backend.llm import UNTRUSTED_RULE, complete_json, untrusted
 
 RETRIEVAL_TOP_K = 3
 PROMPT_CONTENT_CHARS = 4000
@@ -40,6 +40,8 @@ context. Base "what_changed" on the changed regions. Rate "significance":
 - "medium": notable (new feature, new roles, review rating moved)
 - "high": strategic (pricing change, new plan or product, major launch or pivot)
 
+{UNTRUSTED_RULE}
+
 {_RESPONSE_SHAPE}"""
 
 BASELINE_SYSTEM_PROMPT = f"""You are a market intelligence analyst. This is the FIRST time \
@@ -49,6 +51,8 @@ detail that a founder tracking this competitor has a useful baseline (e.g. actua
 tiers and figures, specific features listed, roles being hired for, or the news item found — \
 whatever is relevant to this source type). Use "significance" for how useful this baseline is \
 ("low" if the page has little of substance).
+
+{UNTRUSTED_RULE}
 
 {_RESPONSE_SHAPE}"""
 
@@ -75,7 +79,9 @@ def retrieve_related_context(
 
 
 def _context_block(related_context: list[Snapshot]) -> str:
-    return "\n---\n".join(s.content[:CONTEXT_SNAPSHOT_CHARS] for s in related_context) or "(none)"
+    if not related_context:
+        return "(none)"
+    return untrusted("\n---\n".join(s.content[:CONTEXT_SNAPSHOT_CHARS] for s in related_context))
 
 
 def _parse(parsed: dict) -> AnalystOutput:
@@ -107,13 +113,13 @@ def analyze_change(
 Source URL: {source.url}
 
 CHANGED REGIONS:
-{regions_block[:PROMPT_CONTENT_CHARS]}
+{untrusted(regions_block[:PROMPT_CONTENT_CHARS])}
 
 OLD CONTENT:
-{old_content[:PROMPT_CONTENT_CHARS]}
+{untrusted(old_content[:PROMPT_CONTENT_CHARS])}
 
 NEW CONTENT:
-{new_content[:PROMPT_CONTENT_CHARS]}
+{untrusted(new_content[:PROMPT_CONTENT_CHARS])}
 
 RELATED HISTORICAL CONTEXT:
 {_context_block(related_context)}"""
@@ -127,7 +133,7 @@ def summarize_baseline(source: Source, content: str, related_context: list[Snaps
 Source URL: {source.url}
 
 CURRENT CONTENT:
-{content[:PROMPT_CONTENT_CHARS]}
+{untrusted(content[:PROMPT_CONTENT_CHARS])}
 
 RELATED HISTORICAL CONTEXT:
 {_context_block(related_context)}"""

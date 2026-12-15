@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from backend.discovery.search import web_search
-from backend.llm import complete_json
+from backend.llm import UNTRUSTED_RULE, complete_json, untrusted
 from backend.market.stocks import normalize_ticker
 
 SEARCH_RESULTS = 8
@@ -36,6 +36,8 @@ the month (or year) is known; null if unknown.
 - "valuation_usd" is the post-money valuation if stated, else null.
 - "ticker": if the company is publicly traded, its main stock ticker symbol (you may use your \
 own knowledge for this one field); otherwise null.
+
+""" + UNTRUSTED_RULE + """
 
 Respond with ONLY a JSON object:
 {
@@ -91,7 +93,7 @@ def find_funding(company_name: str, website: str | None = None) -> FundingProfil
     allowed_urls = {r.url for r in results if r.url}
 
     context = f"Company: {company_name}" + (f" ({website})" if website else "")
-    results_block = "\n".join(f"- {r.title} ({r.url}): {r.description}" for r in results) or "(no results)"
+    results_block = untrusted("\n".join(f"- {r.title} ({r.url}): {r.description}" for r in results) or "(no results)")
     parsed = complete_json(SYSTEM_PROMPT, f"{context}\n\nSearch results:\n{results_block}", max_tokens=2048)
 
     rounds: list[FundingRound] = []

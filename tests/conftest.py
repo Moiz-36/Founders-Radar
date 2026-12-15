@@ -31,7 +31,45 @@ import pgserver  # noqa: E402
 import psycopg  # noqa: E402
 
 _PG_DIR = Path(tempfile.gettempdir()) / "founders_radar_pytest_pg"
-_server = pgserver.get_server(str(_PG_DIR), cleanup_mode="stop")
+
+
+def _stop_leftover_postgres(data_dir: Path) -> None:
+    """Stop any postgres still running on `data_dir`. A killed test run leaves one behind; it
+    keeps the cluster's log file open, so the next run's server can't start (Windows reports a
+    "sharing violation" and pg_ctl times out)."""
+    import psutil
+
+    def same_dir(path: str) -> bool:  # postgres reports the -D path with forward slashes
+        return os.path.normcase(Path(path).resolve()) == os.path.normcase(data_dir.resolve())
+
+    for proc in psutil.process_iter(attrs=["name", "cmdline"]):
+        cmdline = proc.info["cmdline"] or []
+        if (proc.info["name"] or "").lower().startswith("postgres") and "-D" in cmdline[:-1]:
+            if same_dir(cmdline[cmdline.index("-D") + 1]):
+                victims = [proc, *proc.children(recursive=True)]
+                for victim in victims:
+                    victim.kill()
+                psutil.wait_procs(victims, timeout=10)
+    # pgserver caches a server object per folder, and the one from the failed start is broken.
+    pgserver.PostgresServer._instances.pop(data_dir.resolve(), None)
+
+
+def start_pg_server(data_dir: Path, get_server, stop_leftovers):
+    """Start the test Postgres. If a crashed earlier run broke the cluster, stop its server,
+    delete the cluster (it only ever holds throwaway test data) and start once more."""
+    import shutil
+
+    try:
+        return get_server(str(data_dir))
+    except Exception:
+        stop_leftovers(data_dir)
+        shutil.rmtree(data_dir)
+        return get_server(str(data_dir))
+
+
+_server = start_pg_server(
+    _PG_DIR, lambda path: pgserver.get_server(path, cleanup_mode="stop"), _stop_leftover_postgres
+)
 _ADMIN_URI = _server.get_uri()  # postgresql://postgres:@127.0.0.1:<port>/postgres
 TEST_DB = "founders_radar_test"
 TEST_DB_URI = _ADMIN_URI.rsplit("/", 1)[0] + f"/{TEST_DB}"
@@ -101,7 +139,7 @@ socket.socket.connect = _guarded_connect
 # --- Fixtures ------------------------------------------------------------------------------
 
 TABLES = (
-    "chat_messages, report_shares, dashboard_widgets, reports, signals, snapshots, sources, "
+    "audit_events, chat_messages, report_shares, dashboard_widgets, reports, signals, snapshots, sources, "
     "competitors, target_companies, profiles, auth.users"
 )
 
@@ -239,6 +277,13 @@ def fake_web(monkeypatch):
     for cls in (base.StaticPageCollector, base.RenderedPageCollector, base.HackerNewsCollector):
         monkeypatch.setattr(cls, "fetch_raw", lambda self: web.fetch(self))
     monkeypatch.setattr(base, "is_allowed_by_robots", lambda url: True)
+
+    # The fake sites (rival.example, ...) are "on the public internet": every name resolves to
+    # a public address, so the collectors' real internal-address check still runs.
+    def public_dns(host, port, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port or 0))]
+
+    monkeypatch.setattr(base.socket, "getaddrinfo", public_dns)
     return web
 
 

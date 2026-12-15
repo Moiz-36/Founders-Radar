@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { pipelineHeaders } from "@/lib/pipelineFetch";
+import { pipelineErrorResponse, pipelineHeaders } from "@/lib/pipelineFetch";
+import { limitAction } from "@/lib/actionLimit";
+import { rejectIfDemo } from "@/lib/demo";
 import { createClient } from "@/lib/supabase/server";
 
 // Server-side only, same reasoning as app/api/companies/[id]/run: the pipeline's discovery
@@ -20,6 +22,11 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "PIPELINE_API_BASE_URL is not configured" }, { status: 503 });
   }
 
+  const demoRefusal = await rejectIfDemo(supabase);
+  if (demoRefusal) return demoRefusal;
+  const limited = await limitAction(supabase, "discover_competitors");
+  if (limited) return limited;
+
   const body = await request.json();
 
   try {
@@ -29,7 +36,8 @@ export async function POST(request: NextRequest) {
       body: JSON.stringify(body),
     });
     if (!response.ok) {
-      return NextResponse.json({ error: "Discovery failed" }, { status: 502 });
+      // A 503 carries the pipeline's exact reason (e.g. no search key).
+      return pipelineErrorResponse(response, "Discovery failed");
     }
     return NextResponse.json(await response.json());
   } catch {

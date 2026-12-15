@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState, type SubmitEvent } from "react";
 import { AuthShell } from "@/components/AuthShell";
 import { createClient } from "@/lib/supabase/client";
+import { TryDemoButton } from "@/components/TryDemoButton";
 
 function GoogleIcon() {
   return (
@@ -37,6 +38,7 @@ export default function LoginPage() {
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const demoProblem = searchParams.get("demo");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -109,6 +111,17 @@ function LoginForm() {
                 <GitHubIcon />
                 GitHub
               </button>
+            </div>
+
+            <div className="mt-2">
+              <TryDemoButton className="flex h-9 w-full items-center justify-center rounded-lg border border-info-border bg-info-bg text-sm font-semibold text-brand transition hover:brightness-95 dark:border-info-border-dark dark:bg-info-bg-dark dark:text-info-dark" />
+              {demoProblem && (
+                <p className="mt-1.5 text-xs text-critical dark:text-critical-dark">
+                  {demoProblem === "busy"
+                    ? "Too many demo sign-ins from your network. Try again in a minute."
+                    : "The demo isn't available right now. Please try again later."}
+                </p>
+              )}
             </div>
 
             <div className="my-4 flex items-center gap-3">

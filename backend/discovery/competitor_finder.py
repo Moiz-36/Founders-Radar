@@ -19,7 +19,7 @@ from bs4 import BeautifulSoup
 
 from backend.collectors.base import USER_AGENT, render_with_playwright
 from backend.discovery.search import SearchResult, web_search
-from backend.llm import complete_json
+from backend.llm import UNTRUSTED_RULE, complete_json, untrusted
 
 HOMEPAGE_CHAR_LIMIT = 4000
 # Free hosts like Render can take ~50s to wake a sleeping app.
@@ -28,6 +28,8 @@ MAX_COMPETITORS = 5
 
 PROFILE_PROMPT = """You are a market research analyst. From the information given about a \
 company, work out what it sells and to whom.
+
+""" + UNTRUSTED_RULE + """
 
 Respond with ONLY a JSON object with this exact shape:
 {
@@ -45,6 +47,8 @@ Use the company description as the source of truth for what the company does. Se
 results may be about a DIFFERENT company with a similar name — ignore anything that \
 doesn't match the description. You may use your own knowledge of the market for that \
 product category if the search results are thin.
+
+""" + UNTRUSTED_RULE + """
 
 Return 3 to 5 competitors, ranked by how directly they compete. For each, give your best \
 guess at their homepage URL (a real company website, not a search result page).
@@ -105,7 +109,7 @@ def _profile_company(company_name: str, website: str | None, description: str | 
     if description:
         info += f"Founder's description: {description}\n"
     if homepage:
-        info += f"Homepage text:\n{homepage}\n"
+        info += f"Homepage text:\n{untrusted(homepage)}\n"
 
     try:
         profile = complete_json(PROFILE_PROMPT, info, max_tokens=1024)
@@ -147,7 +151,7 @@ def find_competitors(
             seen_urls.add(r.url)
             results.append(r)
 
-    results_block = "\n".join(f"- {r.title} ({r.url}): {r.description}" for r in results) or "(no results)"
+    results_block = untrusted("\n".join(f"- {r.title} ({r.url}): {r.description}" for r in results) or "(no results)")
     context = f"Company: {company_name}" + (f" ({website})" if website else "")
     if known_description:
         context += f"\nWhat it does: {known_description}"

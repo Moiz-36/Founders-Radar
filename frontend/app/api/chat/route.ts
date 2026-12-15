@@ -31,6 +31,15 @@ export async function POST(request: NextRequest) {
   }
 
   const supabase = await createClient();
+  // Chat needs a signed-in user (find.md #6): each answer is a paid AI call, and each person's
+  // history is kept private to them, so the backend is told who is asking.
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) {
+    return NextResponse.json({ error: "Log in to ask questions about this report." }, { status: 401 });
+  }
+
   const table = scope === "report" ? "reports" : "target_companies";
   const { data: row } = await supabase.from(table).select("id").eq("id", id).maybeSingle();
   if (!row) {
@@ -50,7 +59,7 @@ export async function POST(request: NextRequest) {
     response = await fetch(`${pipelineBaseUrl}/chat/${scope}/${id}`, {
       method: "POST",
       headers: pipelineHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ question }),
+      body: JSON.stringify({ question, user_id: user.id }),
     });
   } catch {
     return NextResponse.json({ error: "Could not reach the pipeline service" }, { status: 502 });

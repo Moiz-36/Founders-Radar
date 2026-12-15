@@ -1,12 +1,13 @@
 """Row Level Security, triggers and cascades from infra/sql/schema.sql, exercised as real
 Supabase API roles (`authenticated` / `anon`) — the path every frontend query takes."""
 
+import re
 import uuid
 
 import psycopg
 import pytest
 
-from tests.conftest import as_user
+from tests.conftest import SCHEMA_SQL, as_user
 
 
 @pytest.fixture
@@ -28,8 +29,9 @@ def world(db_conn, make_user):
       (ids["signal"], ids["source"], ids["snapshot"]))
     q("INSERT INTO reports (id, target_company_id, week_start, week_end, signal_ids) "
       "VALUES (%s, %s, '2026-01-01', '2026-01-08', ARRAY[%s]::uuid[])", (ids["report"], ids["company"], ids["signal"]))
-    q("INSERT INTO chat_messages (scope, subject_id, role, content) VALUES ('report', %s, 'user', 'q1'), "
-      "('company', %s, 'user', 'q2')", (ids["report"], ids["company"]))
+    q("INSERT INTO chat_messages (scope, subject_id, role, content, user_id) VALUES "
+      "('report', %s, 'user', 'q1', %s), ('company', %s, 'user', 'q2', %s), ('report', %s, 'user', 'invited q', %s)",
+      (ids["report"], owner, ids["company"], owner, ids["report"], invited))
     return {"owner": owner, "stranger": stranger, "invited": invited, **ids}
 
 
@@ -94,20 +96,24 @@ def test_owner_can_share_and_flip_visibility(db_conn, world):
             db_conn.execute("UPDATE reports SET visibility = 'everyone' WHERE id = %s", (world["report"],))
 
 
-def test_chat_history_visibility(db_conn, world):
-    def chat_count():
-        return db_conn.execute("SELECT count(*) FROM chat_messages").fetchone()[0]
+def test_chat_history_is_visible_only_to_whoever_wrote_it(db_conn, world):
+    # find.md #5: each person sees only their own chat. The owner no longer sees invited
+    # viewers' questions mixed into their history, and an invited viewer can now see their own
+    # (before, the policy's join through target_companies hid it from everyone but the owner).
+    db_conn.execute("INSERT INTO report_shares (report_id, email) VALUES (%s, 'invited@example.com')", (world["report"],))
+    db_conn.execute("UPDATE reports SET visibility = 'public' WHERE id = %s", (world["report"],))
+
+    def chat():
+        return sorted(r[0] for r in db_conn.execute("SELECT content FROM chat_messages").fetchall())
 
     with as_user(db_conn, world["owner"], "owner@example.com"):
-        assert chat_count() == 2
+        assert chat() == ["q1", "q2"]
+    with as_user(db_conn, world["invited"], "invited@example.com"):
+        assert chat() == ["invited q"]
     with as_user(db_conn, world["stranger"], "stranger@example.com"):
-        assert chat_count() == 0
-    db_conn.execute("UPDATE reports SET visibility = 'public' WHERE id = %s", (world["report"],))
+        assert chat() == []
     with as_user(db_conn, None, role="anon"):
-        # Documents current behavior: the policy's join through target_companies is hidden by
-        # that table's owner-only RLS, so even a public report's chat history is owner-only —
-        # despite the policy comment in schema.sql. Never the company chat either way.
-        assert chat_count() == 0
+        assert chat() == []
 
 
 def test_owner_can_see_run_status(db_conn, world):
@@ -141,3 +147,26 @@ def test_source_type_constraint_matches_collectors(db_conn, world):
     with pytest.raises(psycopg.errors.CheckViolation):
         db_conn.execute("INSERT INTO sources (competitor_id, source_type, url) VALUES (%s, 'tiktok', 'u')",
                         (world["competitor"],))
+
+
+def test_schema_sql_never_creates_an_open_policy():
+    # An allow-all policy is live from the line that creates it until a later line drops it, and
+    # anyone (or any scanner) reading the file sees it.
+    assert not re.search(r"USING\s*\(\s*true\s*\)", SCHEMA_SQL.read_text(encoding="utf-8"), re.IGNORECASE)
+
+
+def test_no_policy_lets_every_row_through(db_conn):
+    rows = db_conn.execute(
+        "SELECT tablename, policyname FROM pg_policies WHERE qual = 'true' OR with_check = 'true'").fetchall()
+    assert rows == []
+
+
+def test_security_definer_functions_pin_search_path(db_conn):
+    # A SECURITY DEFINER function without a fixed search_path can be tricked into running a
+    # caller's look-alike object with the owner's rights (Supabase's security advisor flags it).
+    unpinned = db_conn.execute(
+        "SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+        "WHERE n.nspname = 'public' AND p.prosecdef "
+        "AND NOT EXISTS (SELECT 1 FROM unnest(coalesce(p.proconfig, '{}')) c WHERE c LIKE 'search_path=%')"
+    ).fetchall()
+    assert unpinned == []

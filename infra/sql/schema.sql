@@ -72,15 +72,9 @@ CREATE TABLE reports (
 -- once `snapshots` has enough rows (thousands+) for an approximate index to actually pay off —
 -- size `lists` to roughly sqrt(row count) at that point, not a fixed guess.
 
--- The frontend reads reports/signals with the public anon key (see docs/07-frontend.md) —
--- Supabase enables RLS by default with zero policies, which silently returns no rows
--- rather than erroring. Single-user portfolio project, no sensitive data, so a public
--- read-only policy is enough; all writes go through the pipeline's direct DB connection
--- (DATABASE_URL), not the anon key, so anon gets SELECT only.
+-- Read access to reports/signals is granted by the owner/shared policies further down.
 ALTER TABLE reports ENABLE ROW LEVEL SECURITY;
 ALTER TABLE signals ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "public read access" ON reports FOR SELECT USING (true);
-CREATE POLICY "public read access" ON signals FOR SELECT USING (true);
 
 -- v2 multi-tenancy (docs/09-v2-plan.md, Phase 1). Run against the existing live project —
 -- this file stays append-only/cumulative rather than a separate migrations folder, matching
@@ -204,7 +198,7 @@ BEGIN
     );
     RETURN new;
 END;
-$func$ LANGUAGE plpgsql SECURITY DEFINER;
+$func$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
 CREATE TRIGGER on_auth_user_created
@@ -237,11 +231,7 @@ DROP POLICY IF EXISTS "owner full access" ON dashboard_widgets;
 CREATE POLICY "owner full access" ON dashboard_widgets
     FOR ALL USING (owner_id = auth.uid()) WITH CHECK (owner_id = auth.uid());
 
--- Report sharing (Google-Drive style): a report is private by default (owner only); the
--- owner can flip it public (anyone with the link) or invite specific people by email. This
--- replaces the old "public read access using (true)" policy on reports/signals, which made
--- every report world-readable via the anon key regardless of link possession — harmless for
--- the single-tenant ComplyDo pilot, a real gap once real users' competitive data is at stake.
+-- Report sharing: private by default; the owner can make a report public or invite people by email.
 ALTER TABLE reports ADD COLUMN IF NOT EXISTS visibility TEXT NOT NULL DEFAULT 'private'
     CHECK (visibility IN ('private', 'public'));
 
@@ -295,6 +285,7 @@ CREATE POLICY "report owner manages shares" ON report_shares
 
 -- Two permissive SELECT policies on reports (Postgres ORs them): the owner always sees their
 -- own reports; everyone else needs the report to be public or themselves invited.
+-- Removes an allow-all policy that older versions of this file created.
 DROP POLICY IF EXISTS "public read access" ON reports;
 
 DROP POLICY IF EXISTS "owner read access" ON reports;
@@ -639,3 +630,193 @@ CREATE POLICY "owner read access" ON price_plans
             WHERE c.id = price_plans.competitor_id AND tc.owner_id = auth.uid()
         )
     );
+
+-- Chat is private to each person (2026-12-10, find.md #5/#6). Before this, the backend fed a
+-- report's chat history from ALL viewers into the AI for the next viewer, and the owner saw
+-- every visitor's questions. Each message now records who asked; the backend only ever loads
+-- that person's own history, and each person can read only their own messages.
+-- Existing rows predate user_id: they're attributed to the company owner, who could already
+-- see all of them (so nothing becomes newly visible to anyone).
+-- (Text values use $$...$$ quoting so this block survives being pasted into Supabase.)
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE;
+UPDATE chat_messages cm SET user_id = tc.owner_id
+    FROM target_companies tc
+    WHERE cm.user_id IS NULL AND cm.scope = $$company$$ AND tc.id = cm.subject_id;
+UPDATE chat_messages cm SET user_id = tc.owner_id
+    FROM reports r JOIN target_companies tc ON tc.id = r.target_company_id
+    WHERE cm.user_id IS NULL AND cm.scope = $$report$$ AND r.id = cm.subject_id;
+CREATE INDEX IF NOT EXISTS chat_messages_user_idx ON chat_messages (user_id, created_at);
+
+DROP POLICY IF EXISTS "owner or shared read access" ON chat_messages;
+DROP POLICY IF EXISTS "own messages only" ON chat_messages;
+CREATE POLICY "own messages only" ON chat_messages
+    FOR SELECT USING (user_id = auth.uid());
+
+-- Run heartbeat (2026-12-10, find.md #16/#17). A run writes run_heartbeat_at every minute while
+-- it's alive; one with no heartbeat for 5 minutes is treated as dead (its instance was shut
+-- down) and may be started again, instead of blocking "Run now" for 45 minutes. A slow but
+-- alive run keeps beating, so it's never claimed twice. run_id identifies the current run, so
+-- an older run that finally ends can't overwrite a newer run's status.
+ALTER TABLE target_companies ADD COLUMN IF NOT EXISTS run_heartbeat_at TIMESTAMPTZ;
+ALTER TABLE target_companies ADD COLUMN IF NOT EXISTS run_id UUID;
+
+-- Market data upkeep (2026-12-11, find.md #26/#28).
+-- prices_checked_hash: the snapshot hash of a pricing page whose extraction found no plans,
+-- so the same page isn't sent to the AI again on every run. A changed page is tried again.
+ALTER TABLE sources ADD COLUMN IF NOT EXISTS prices_checked_hash TEXT;
+-- ticker_auto: the ticker was filled in by a funding lookup, not typed by the founder, so a
+-- later lookup may correct it. Any change a signed-in user makes through the app (the
+-- authenticated/anon API roles) marks it as theirs, and it's never replaced automatically.
+ALTER TABLE competitors ADD COLUMN IF NOT EXISTS ticker_auto BOOLEAN NOT NULL DEFAULT false;
+-- ticker_cleared: the founder removed the ticker, so lookups must not fill it in again.
+ALTER TABLE competitors ADD COLUMN IF NOT EXISTS ticker_cleared BOOLEAN NOT NULL DEFAULT false;
+CREATE OR REPLACE FUNCTION mark_ticker_user_set() RETURNS trigger LANGUAGE plpgsql AS $fn$
+BEGIN
+    IF current_user IN ($$authenticated$$, $$anon$$) AND NEW.stock_ticker IS DISTINCT FROM OLD.stock_ticker THEN
+        NEW.ticker_auto := false;
+        NEW.ticker_cleared := NEW.stock_ticker IS NULL;
+    END IF;
+    RETURN NEW;
+END
+$fn$;
+DROP TRIGGER IF EXISTS competitors_ticker_user_set ON competitors;
+CREATE TRIGGER competitors_ticker_user_set BEFORE UPDATE ON competitors
+    FOR EACH ROW EXECUTE FUNCTION mark_ticker_user_set();
+
+-- Audit trail and per-user limits (2026-12-11, find.md #25/#37).
+-- audit_events records who ran, shared or deleted what. Users can read their own rows and
+-- nothing else; nobody writes to it directly (no insert/update/delete policy), so a user can't
+-- erase their history or reset a limit. Rows come only from record_action() and the triggers
+-- below, which run as the table owner.
+CREATE TABLE IF NOT EXISTS audit_events (
+    id BIGSERIAL PRIMARY KEY,
+    user_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+    action TEXT NOT NULL,
+    subject_id UUID,
+    detail JSONB,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS audit_events_user_action_idx ON audit_events (user_id, action, created_at);
+ALTER TABLE audit_events ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "own events" ON audit_events;
+CREATE POLICY "own events" ON audit_events FOR SELECT USING (user_id = auth.uid());
+
+-- How many times per hour one user may start each expensive action (each is paid web search
+-- and/or AI calls). NULL = not a known action.
+CREATE OR REPLACE FUNCTION action_limit_per_hour(p_action TEXT) RETURNS INTEGER
+LANGUAGE sql IMMUTABLE AS $fn$
+    SELECT CASE p_action
+        WHEN $$discover_competitors$$ THEN 10
+        WHEN $$discover_sources$$ THEN 60
+        WHEN $$funding$$ THEN 60
+        WHEN $$prices$$ THEN 60
+        WHEN $$run$$ THEN 10
+    END
+$fn$;
+
+-- Called by the frontend's API routes before an expensive action: true (and the action is
+-- recorded) if the signed-in user is under the hourly limit, false otherwise.
+CREATE OR REPLACE FUNCTION record_action(p_action TEXT, p_subject UUID DEFAULT NULL) RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $fn$
+DECLARE
+    uid UUID := auth.uid();
+    max_per_hour INTEGER := action_limit_per_hour(p_action);
+    used INTEGER;
+BEGIN
+    IF max_per_hour IS NULL THEN
+        RAISE EXCEPTION USING MESSAGE = format($$unknown action %s$$, p_action);
+    END IF;
+    IF uid IS NULL OR is_demo_user() THEN
+        RETURN false;  -- signed out, or the shared demo account (no paid actions)
+    END IF;
+    -- Two requests at once must not both see "one left".
+    PERFORM pg_advisory_xact_lock(hashtext(uid::text || p_action));
+    SELECT count(*) INTO used FROM audit_events
+        WHERE user_id = uid AND action = p_action AND created_at > now() - make_interval(hours => 1);
+    IF used >= max_per_hour THEN
+        RETURN false;
+    END IF;
+    INSERT INTO audit_events (user_id, action, subject_id) VALUES (uid, p_action, p_subject);
+    RETURN true;
+END
+$fn$;
+
+CREATE OR REPLACE FUNCTION audit_report_share() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $fn$
+BEGIN
+    IF TG_OP = $$INSERT$$ THEN
+        INSERT INTO audit_events (user_id, action, subject_id, detail)
+            VALUES (auth.uid(), $$share_report$$, NEW.report_id, jsonb_build_object($$email$$, NEW.email));
+        RETURN NEW;
+    END IF;
+    INSERT INTO audit_events (user_id, action, subject_id, detail)
+        VALUES (auth.uid(), $$unshare_report$$, OLD.report_id, jsonb_build_object($$email$$, OLD.email));
+    RETURN OLD;
+END
+$fn$;
+DROP TRIGGER IF EXISTS report_shares_audit ON report_shares;
+CREATE TRIGGER report_shares_audit AFTER INSERT OR DELETE ON report_shares
+    FOR EACH ROW EXECUTE FUNCTION audit_report_share();
+
+CREATE OR REPLACE FUNCTION audit_report_visibility() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $fn$
+BEGIN
+    IF NEW.visibility IS DISTINCT FROM OLD.visibility THEN
+        INSERT INTO audit_events (user_id, action, subject_id, detail)
+            VALUES (auth.uid(), $$report_visibility$$, NEW.id,
+                    jsonb_build_object($$from$$, OLD.visibility, $$to$$, NEW.visibility));
+    END IF;
+    RETURN NEW;
+END
+$fn$;
+DROP TRIGGER IF EXISTS reports_visibility_audit ON reports;
+CREATE TRIGGER reports_visibility_audit AFTER UPDATE OF visibility ON reports
+    FOR EACH ROW EXECUTE FUNCTION audit_report_visibility();
+
+CREATE OR REPLACE FUNCTION audit_company_delete() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $fn$
+BEGIN
+    INSERT INTO audit_events (user_id, action, subject_id, detail)
+        VALUES (auth.uid(), $$delete_company$$, OLD.id, jsonb_build_object($$name$$, OLD.name));
+    RETURN OLD;
+END
+$fn$;
+DROP TRIGGER IF EXISTS target_companies_delete_audit ON target_companies;
+CREATE TRIGGER target_companies_delete_audit BEFORE DELETE ON target_companies
+    FOR EACH ROW EXECUTE FUNCTION audit_company_delete();
+
+-- Demo mode (2026-12-11, find.md section 8): one shared, read-only demo account.
+-- profiles.is_demo marks it. Set it by hand in the SQL editor (or with backend/db/demo_seed.py);
+-- nobody can set or clear it on their own profile, or "Try the demo" could sign visitors into
+-- someone's own account.
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS is_demo BOOLEAN NOT NULL DEFAULT false;
+
+CREATE OR REPLACE FUNCTION is_demo_user() RETURNS BOOLEAN
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $fn$
+    SELECT coalesce((SELECT is_demo FROM profiles WHERE id = auth.uid()), false)
+$fn$;
+
+-- Restrictive policies are ANDed with the existing ones: ordinary owners keep full access,
+-- the demo account can still read its own data, and every write it attempts is refused, even
+-- a direct Supabase call from the browser. (The API routes also refuse it, with a 403.)
+DO $do$
+DECLARE
+    t TEXT;
+BEGIN
+    FOREACH t IN ARRAY ARRAY[$$target_companies$$, $$competitors$$, $$sources$$, $$dashboard_widgets$$,
+                             $$report_shares$$, $$reports$$, $$profiles$$]
+    LOOP
+        EXECUTE format($$DROP POLICY IF EXISTS "demo cannot insert" ON %I$$, t);
+        EXECUTE format($$CREATE POLICY "demo cannot insert" ON %I AS RESTRICTIVE FOR INSERT WITH CHECK (NOT is_demo_user())$$, t);
+        EXECUTE format($$DROP POLICY IF EXISTS "demo cannot update" ON %I$$, t);
+        EXECUTE format($$CREATE POLICY "demo cannot update" ON %I AS RESTRICTIVE FOR UPDATE USING (NOT is_demo_user())$$, t);
+        EXECUTE format($$DROP POLICY IF EXISTS "demo cannot delete" ON %I$$, t);
+        EXECUTE format($$CREATE POLICY "demo cannot delete" ON %I AS RESTRICTIVE FOR DELETE USING (NOT is_demo_user())$$, t);
+    END LOOP;
+END
+$do$;
+
+DROP POLICY IF EXISTS "is_demo is not self-service (insert)" ON profiles;
+CREATE POLICY "is_demo is not self-service (insert)" ON profiles AS RESTRICTIVE FOR INSERT WITH CHECK (NOT is_demo);
+DROP POLICY IF EXISTS "is_demo is not self-service (update)" ON profiles;
+CREATE POLICY "is_demo is not self-service (update)" ON profiles AS RESTRICTIVE FOR UPDATE WITH CHECK (NOT is_demo);

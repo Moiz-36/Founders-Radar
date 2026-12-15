@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { pipelineHeaders } from "@/lib/pipelineFetch";
+import { pipelineErrorResponse, pipelineHeaders } from "@/lib/pipelineFetch";
+import { limitAction } from "@/lib/actionLimit";
+import { rejectIfDemo } from "@/lib/demo";
 import { createClient } from "@/lib/supabase/server";
 
 // One web search + one LLM call — usually well under this.
@@ -21,6 +23,11 @@ export async function POST(_request: NextRequest, { params }: { params: Promise<
     return NextResponse.json({ error: "PIPELINE_API_BASE_URL is not configured" }, { status: 503 });
   }
 
+  const demoRefusal = await rejectIfDemo(supabase);
+  if (demoRefusal) return demoRefusal;
+  const limited = await limitAction(supabase, "funding", id);
+  if (limited) return limited;
+
   try {
     const response = await fetch(`${pipelineBaseUrl}/market/competitors/${id}/funding`, {
       method: "POST",
@@ -29,7 +36,7 @@ export async function POST(_request: NextRequest, { params }: { params: Promise<
       body: "",
     });
     if (!response.ok) {
-      return NextResponse.json({ error: "Funding lookup failed" }, { status: 502 });
+      return pipelineErrorResponse(response, "Funding lookup failed");
     }
     return NextResponse.json(await response.json());
   } catch {

@@ -9,6 +9,8 @@ from dataclasses import dataclass
 
 import requests
 
+from backend.settings import env_url
+
 TAVILY_SEARCH_URL = "https://api.tavily.com/search"
 REQUEST_TIMEOUT = 15
 MIN_DELAY_SECONDS = 0.5
@@ -51,7 +53,7 @@ def web_search(query: str, count: int = 5, include_domains: list[str] | None = N
 
     _respect_rate_limit()
     response = requests.post(
-        TAVILY_SEARCH_URL,
+        env_url("TAVILY_SEARCH_URL", TAVILY_SEARCH_URL),
         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
         json=body,
         timeout=REQUEST_TIMEOUT,

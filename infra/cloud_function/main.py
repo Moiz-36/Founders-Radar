@@ -25,9 +25,10 @@ def run_weekly_pipeline(request) -> tuple[dict, int]:
             company_id = uuid.UUID(str(target_company_id))
         except ValueError:
             return {"error": "target_company_id is not a valid UUID"}, 400
-        if not claim_run(company_id):
+        run_id = claim_run(company_id)
+        if run_id is None:
             return {"error": "company not found or a run is already in progress"}, 409
-        result = execute_claimed_run(company_id)
+        result = execute_claimed_run(company_id, run_id)
         return result, 500 if result["status"] == "failed" else 200
 
     return {"results": run_pipeline_for_all_active_companies()}, 200

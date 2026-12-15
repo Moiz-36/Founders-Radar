@@ -2,29 +2,27 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { isActiveRun } from "@/lib/runStatus";
 import { createClient } from "@/lib/supabase/client";
 import type { RunStatus } from "@/lib/types";
+import { DEMO_DISABLED_TITLE, useIsDemo } from "@/lib/useIsDemo";
 
 const POLL_INTERVAL_MS = 5_000;
-// Matches backend/main.py's RUN_STALE_AFTER: a run "running" for longer than this died.
-const RUN_STALE_AFTER_MS = 45 * 60 * 1000;
 
 interface RunNowButtonProps {
   companyId: string;
   initialStatus?: RunStatus | null;
   initialStartedAt?: string | null;
-}
-
-function isActiveRun(status: RunStatus | null | undefined, startedAt: string | null | undefined): boolean {
-  if (status !== "running" || !startedAt) return false;
-  return Date.now() - new Date(startedAt).getTime() < RUN_STALE_AFTER_MS;
+  initialHeartbeatAt?: string | null;
 }
 
 // A run takes minutes, so starting one returns immediately (202) and this polls
 // target_companies.run_status until the backend records the outcome.
-export function RunNowButton({ companyId, initialStatus, initialStartedAt }: RunNowButtonProps) {
+export function RunNowButton({ companyId, initialStatus, initialStartedAt, initialHeartbeatAt }: RunNowButtonProps) {
   const router = useRouter();
-  const [running, setRunning] = useState(isActiveRun(initialStatus, initialStartedAt));
+  const [running, setRunning] = useState(
+    isActiveRun({ run_status: initialStatus, run_started_at: initialStartedAt, run_heartbeat_at: initialHeartbeatAt })
+  );
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -33,11 +31,11 @@ export function RunNowButton({ companyId, initialStatus, initialStartedAt }: Run
     const supabase = createClient();
     const { data } = await supabase
       .from("target_companies")
-      .select("run_status, run_started_at")
+      .select("run_status, run_started_at, run_heartbeat_at")
       .eq("id", companyId)
       .maybeSingle();
 
-    if (data && isActiveRun(data.run_status, data.run_started_at)) {
+    if (data && isActiveRun(data)) {
       // Re-render the page as the run goes, so each source's "last checked" fills in as it's
       // checked instead of all reading "Not checked yet" until the very end.
       router.refresh();
@@ -63,6 +61,8 @@ export function RunNowButton({ companyId, initialStatus, initialStartedAt }: Run
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const isDemo = useIsDemo();
+
   async function handleClick() {
     setError(null);
     setNotice(null);
@@ -86,9 +86,10 @@ export function RunNowButton({ companyId, initialStatus, initialStartedAt }: Run
       <button
         className="rounded-lg border border-[#dadce0] bg-canvas px-4 py-2 text-sm font-medium text-ink transition hover:bg-hover disabled:opacity-60 dark:border-border-dark dark:bg-surface-dark dark:text-ink-dark dark:hover:bg-hover-dark"
         onClick={handleClick}
-        disabled={running}
+        disabled={running || isDemo}
+        title={isDemo ? DEMO_DISABLED_TITLE : undefined}
       >
-        {running ? "Generating report..." : "Run report now"}
+        {isDemo ? "Run report now (disabled in demo)" : running ? "Generating report..." : "Run report now"}
       </button>
       {running && (
         <div className="mt-2 text-sm text-ink-muted dark:text-ink-muted-dark">

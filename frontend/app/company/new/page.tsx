@@ -2,13 +2,15 @@
 
 import { Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useState, type SubmitEvent } from "react";
+import { useEffect, useState, type SubmitEvent } from "react";
 import { Nav } from "@/components/Nav";
 import { Badge } from "@/components/ui/Badge";
 import {
+  claimDraftFor,
   CompetitorDraft,
   SourceDraft,
   discoverSourcesFor,
+  newCompetitorDraft,
   resetDraft,
   runDiscovery,
   updateCompetitorAt,
@@ -16,6 +18,7 @@ import {
   useNewCompanyDraft,
 } from "@/lib/newCompanyDraft";
 import { createClient } from "@/lib/supabase/client";
+import { DEMO_DISABLED_TITLE, useIsDemo } from "@/lib/useIsDemo";
 import { SourceType } from "@/lib/types";
 
 const SOURCE_TYPES: SourceType[] = ["pricing", "feature", "job_posting", "news", "community", "review", "general"];
@@ -36,10 +39,19 @@ const selfCardClass =
   "rounded-lg border border-[#b8e6e8] bg-[#e0f5f6] p-5 shadow-[0_1px_2px_0_rgba(60,64,67,0.08)] dark:border-[#154548] dark:bg-[#0d2a2c]";
 
 function emptyCompetitor(): CompetitorDraft {
-  return { name: "", website: "", sources: [{ source_type: "pricing", url: "" }] };
+  return newCompetitorDraft({ sources: [{ source_type: "pricing", url: "" }] });
 }
 
 export default function NewCompanyPage() {
+  const isDemo = useIsDemo();
+  // The draft is kept per signed-in user: someone else's leftover draft in this tab is dropped.
+  useEffect(() => {
+    createClient()
+      .auth.getUser()
+      .then(({ data: { user } }) => {
+        if (user) claimDraftFor(user.id);
+      });
+  }, []);
   const router = useRouter();
   // The form state lives in lib/newCompanyDraft.ts, not here, so it (and a running
   // discovery) survives leaving this page and coming back.
@@ -224,6 +236,13 @@ export default function NewCompanyPage() {
           </div>
         )}
 
+        {isDemo && (
+          <div className="mt-4 rounded-lg border border-info-border bg-info-bg px-3 py-2 text-sm text-info dark:border-info-border-dark dark:bg-info-bg-dark dark:text-info-dark">
+            Adding companies is disabled in the demo. <a href="/signup" className="font-semibold underline">Sign up</a> to
+            track your own competitors.
+          </div>
+        )}
+
         <form onSubmit={handleSubmit} className="mt-6 space-y-6">
           <div className={cardClass}>
             <label className={labelClass} htmlFor="company-name">
@@ -251,7 +270,8 @@ export default function NewCompanyPage() {
               <button
                 type="button"
                 onClick={runDiscovery}
-                disabled={discovering}
+                disabled={discovering || isDemo}
+                title={isDemo ? DEMO_DISABLED_TITLE : undefined}
                 className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-info-border bg-info-bg px-3 py-2 text-sm font-semibold text-brand transition hover:brightness-95 disabled:opacity-60 dark:border-info-border-dark dark:bg-info-bg-dark dark:text-info-dark"
               >
                 <Sparkles size={14} />
@@ -287,7 +307,7 @@ export default function NewCompanyPage() {
           )}
 
           {competitors.map((competitor, ci) => (
-            <div key={ci} className={competitor.isSelf ? selfCardClass : cardClass}>
+            <div key={competitor.id} className={competitor.isSelf ? selfCardClass : cardClass}>
               <div className="flex items-baseline justify-between">
                 <label className={labelClass}>{competitor.isSelf ? "Your company" : "Competitor name"}</label>
                 {competitor.isSelf ? (
@@ -302,6 +322,7 @@ export default function NewCompanyPage() {
               </div>
               <input
                 className={inputClass}
+                aria-label={`Competitor ${ci + 1} name`}
                 required
                 value={competitor.name}
                 onChange={(e) => updateCompetitorAt(ci, { name: e.target.value })}
@@ -322,6 +343,7 @@ export default function NewCompanyPage() {
               <label className={`${labelClass} mt-4`}>Website (optional)</label>
               <input
                 className={inputClass}
+                aria-label={`Competitor ${ci + 1} website`}
                 value={competitor.website}
                 onChange={(e) => updateCompetitorAt(ci, { website: e.target.value })}
               />
@@ -331,7 +353,7 @@ export default function NewCompanyPage() {
                 {competitor.name.trim() && competitor.sourcesStatus !== "searching" && (
                   <button
                     type="button"
-                    onClick={() => discoverSourcesFor(competitor.name, competitor.website)}
+                    onClick={() => discoverSourcesFor(competitor.id)}
                     className="inline-flex items-center gap-1 text-xs font-medium text-brand hover:text-brand-hover dark:text-[#8ab4f8]"
                   >
                     <RefreshCw size={12} />
@@ -357,6 +379,7 @@ export default function NewCompanyPage() {
                         <div className="flex flex-wrap items-center gap-2">
                           <select
                             className={`${inputClass} w-36 shrink-0`}
+                            aria-label={`Competitor ${ci + 1} source ${si + 1} type`}
                             value={source.source_type}
                             onChange={(e) => updateSource(ci, si, { source_type: e.target.value as SourceType })}
                           >
@@ -368,6 +391,7 @@ export default function NewCompanyPage() {
                           </select>
                           <input
                             className={`${inputClass} flex-1`}
+                            aria-label={`Competitor ${ci + 1} source ${si + 1} link`}
                             placeholder={
                               SEARCH_TERM_TYPES.includes(source.source_type) ? "Search term (e.g. company name)" : "https://..."
                             }
@@ -434,7 +458,8 @@ export default function NewCompanyPage() {
           <div>
             <button
               type="submit"
-              disabled={saving}
+              disabled={saving || isDemo}
+              title={isDemo ? DEMO_DISABLED_TITLE : undefined}
               className="rounded-lg bg-brand px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-brand-hover disabled:opacity-60"
             >
               {saving ? savingLabel : "Start tracking"}
