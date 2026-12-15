@@ -20,6 +20,8 @@ frontend/e2e/.auth/
 frontend/out/
 frontend/.vercel/
 frontend/tsconfig.tsbuildinfo
+# Written by next dev/build; the e2e build rewrites it to point at .next-e2e
+frontend/next-env.d.ts
 
 # Reports / generated output
 backend/output/
