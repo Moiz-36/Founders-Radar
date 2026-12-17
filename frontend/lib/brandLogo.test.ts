@@ -18,17 +18,18 @@ describe("brand logo", () => {
     expect(source).not.toMatch(/\.png|<Image|<img/);
   });
 
-  // No square behind the mark: the F takes the text colour so it shows on light and dark.
-  it.each(["components/BrandLogo.tsx", "app/icon.svg"])("%s has no background square", (file) => {
-    expect(read(file)).not.toContain("<rect");
+  // On the site the mark sits on a black rounded square with a white F.
+  it("draws the site's mark on a black square with a white F", () => {
+    const source = read("components/BrandLogo.tsx");
+    expect(source).toMatch(/<rect[^>]*fill="#0a0a0a"/);
+    expect(source).toMatch(/<path[^>]*fill="#ffffff"/);
   });
 
-  it("colours the F with the text colour", () => {
-    expect(read("components/BrandLogo.tsx")).toContain('fill="currentColor"');
-  });
-
-  it("switches the tab icon's F to white in a dark browser", () => {
-    expect(read("app/icon.svg")).toContain("prefers-color-scheme: dark");
+  // The tab icon has no square; its F turns white in a dark browser.
+  it("keeps the tab icon without a background square", () => {
+    const icon = read("app/icon.svg");
+    expect(icon).not.toContain("<rect");
+    expect(icon).toContain("prefers-color-scheme: dark");
   });
 
   it.each([
