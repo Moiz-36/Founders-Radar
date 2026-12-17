@@ -70,9 +70,17 @@ def start_pg_server(data_dir: Path, get_server, stop_leftovers):
 _server = start_pg_server(
     _PG_DIR, lambda path: pgserver.get_server(path, cleanup_mode="stop"), _stop_leftover_postgres
 )
-_ADMIN_URI = _server.get_uri()  # postgresql://postgres:@127.0.0.1:<port>/postgres
+def database_uri(admin_uri: str, name: str) -> str:
+    """`admin_uri` pointed at database `name`. On Linux pgserver uses a Unix socket whose path
+    sits in the query string (`...@/postgres?host=/tmp/...`), so only the URL path may change."""
+    from urllib.parse import urlsplit
+
+    return urlsplit(admin_uri)._replace(path=f"/{name}").geturl()
+
+
+_ADMIN_URI = _server.get_uri()
 TEST_DB = "founders_radar_test"
-TEST_DB_URI = _ADMIN_URI.rsplit("/", 1)[0] + f"/{TEST_DB}"
+TEST_DB_URI = database_uri(_ADMIN_URI, TEST_DB)
 
 os.environ["DATABASE_URL"] = TEST_DB_URI.replace("postgresql://", "postgresql+psycopg://", 1)
 os.environ["GROQ_API_KEY"] = "test-key-not-real"

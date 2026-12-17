@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from tests.conftest import start_pg_server
+from tests.conftest import database_uri, start_pg_server
 
 
 def test_a_stuck_leftover_cluster_is_stopped_wiped_and_started_again(tmp_path):
@@ -39,3 +39,19 @@ def test_a_second_failure_is_raised(tmp_path):
 
     with pytest.raises(subprocess.TimeoutExpired):
         start_pg_server(tmp_path, get_server, lambda path: None)
+
+
+@pytest.mark.parametrize(
+    "admin_uri, expected",
+    [
+        # Windows: pgserver listens on TCP.
+        ("postgresql://postgres:@127.0.0.1:5432/postgres", "postgresql://postgres:@127.0.0.1:5432/app_test"),
+        # Linux: pgserver listens on a Unix socket named in the query string, whose path has slashes.
+        (
+            "postgresql://postgres:@/postgres?host=/tmp/founders_radar_pytest_pg",
+            "postgresql://postgres:@/app_test?host=/tmp/founders_radar_pytest_pg",
+        ),
+    ],
+)
+def test_the_test_database_uri_only_swaps_the_database_name(admin_uri, expected):
+    assert database_uri(admin_uri, "app_test") == expected

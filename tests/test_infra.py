@@ -87,3 +87,11 @@ def test_ci_starts_local_supabase_and_the_repo_venv_before_the_e2e_run():
     e2e = _index(lines, "npm run e2e")
     assert _index(lines, "python -m venv .venv") < e2e
     assert _index(lines, "supabase start") < e2e
+
+
+def test_ci_pins_the_supabase_cli_version():
+    # "latest" makes setup-cli look the release up on GitHub's API, which is rate-limited on
+    # shared runners and failed the first CI run.
+    steps = _ci()["jobs"]["e2e"]["steps"]
+    setup = [s for s in steps if s.get("uses", "").startswith("supabase/setup-cli")]
+    assert setup and setup[0]["with"]["version"] not in ("latest", None)
