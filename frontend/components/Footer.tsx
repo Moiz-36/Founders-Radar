@@ -1,5 +1,5 @@
-import { Radar } from "lucide-react";
 import Link from "next/link";
+import { BrandLogo } from "@/components/BrandLogo";
 
 // "Platform"/"Resources" describe the product's actual capabilities but don't have their own
 // public pages — there's nothing to show a signed-out visitor beyond what login does, so they
@@ -61,9 +61,7 @@ export function Footer() {
         <div className="grid grid-cols-1 gap-10 sm:grid-cols-2 lg:grid-cols-[1.4fr_1fr_1fr_1fr]">
           <div>
             <Link href="/" className="flex items-center gap-2 text-ink dark:text-ink-dark">
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand text-white">
-                <Radar size={17} />
-              </span>
+              <BrandLogo />
               <span className="font-heading text-[15px] font-bold tracking-tight">Founder&apos;s Radar</span>
             </Link>
             <p className="mt-3 max-w-xs text-sm text-ink-muted dark:text-ink-muted-dark">

@@ -1,4 +1,3 @@
-import { Radar } from "lucide-react";
 import Link from "next/link";
 import { BarChart } from "@/components/BarChart";
 import { ChatPanel } from "@/components/ChatPanel";
@@ -7,6 +6,7 @@ import { SignalCard } from "@/components/SignalCard";
 import { diffWords, WordDiff } from "@/lib/diff";
 import { createClient } from "@/lib/supabase/server";
 import { Report, ReportShare, Signal } from "@/lib/types";
+import { BrandLogo } from "@/components/BrandLogo";
 
 const CATEGORY_LABELS: Record<string, string> = {
   pricing: "Pricing",
@@ -27,9 +27,7 @@ function toChartRows(counts: Record<string, number>, labelFor: (key: string) => 
 function ReportHeader() {
   return (
     <Link href="/dashboard" className="mb-8 flex items-center gap-2 text-ink dark:text-ink-dark">
-      <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand text-white">
-        <Radar size={17} />
-      </span>
+      <BrandLogo />
       <span className="font-heading text-[15px] font-bold tracking-tight">Founder&apos;s Radar</span>
     </Link>
   );

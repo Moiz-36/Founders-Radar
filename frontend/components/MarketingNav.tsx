@@ -1,17 +1,15 @@
 "use client";
 
-import { Radar } from "lucide-react";
 import Link from "next/link";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { BrandLogo } from "@/components/BrandLogo";
 
 export function MarketingNav() {
   return (
     <header className="sticky top-0 z-20 border-b border-border bg-canvas/85 backdrop-blur dark:border-border-dark dark:bg-canvas-dark/85">
       <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
         <Link href="/" className="flex items-center gap-2 text-ink dark:text-ink-dark">
-          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand text-white">
-            <Radar size={17} />
-          </span>
+          <BrandLogo />
           <span className="font-heading text-[15px] font-bold tracking-tight">Founder&apos;s Radar</span>
         </Link>
 
