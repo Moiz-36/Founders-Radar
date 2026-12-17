@@ -1,11 +1,25 @@
-import { Inter, JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
+import localFont from "next/font/local";
 import "./globals.css";
 
 // Per DESIGN.md's typography spec: Plus Jakarta Sans for headings, Inter for body/data, and
-// JetBrains Mono reserved for metrics/diffs/exact-change feeds.
-const plusJakarta = Plus_Jakarta_Sans({ subsets: ["latin"], weight: ["600", "700"], variable: "--font-plus-jakarta" });
-const inter = Inter({ subsets: ["latin"], weight: ["400", "500", "600"], variable: "--font-inter" });
-const jetbrainsMono = JetBrains_Mono({ subsets: ["latin"], weight: ["400", "500"], variable: "--font-jetbrains-mono" });
+// JetBrains Mono reserved for metrics/diffs/exact-change feeds. The files are in the repo
+// (variable, latin, OFL-1.1 from Fontsource) so the build never downloads from Google Fonts,
+// which made CI builds fail now and then.
+const plusJakarta = localFont({
+  src: "./fonts/plus-jakarta-sans-latin-wght-normal.woff2",
+  weight: "200 800",
+  variable: "--font-plus-jakarta",
+});
+const inter = localFont({
+  src: "./fonts/inter-latin-wght-normal.woff2",
+  weight: "100 900",
+  variable: "--font-inter",
+});
+const jetbrainsMono = localFont({
+  src: "./fonts/jetbrains-mono-latin-wght-normal.woff2",
+  weight: "100 800",
+  variable: "--font-jetbrains-mono",
+});
 
 export const metadata = {
   title: "Founder's Radar",
