@@ -34,9 +34,11 @@ EMBED_MAX_CHUNKS = 40
 REGION_CONTEXT_WORDS = 12
 MAX_REGIONS = 20
 
-_STOPWORDS = frozenset(
-    ["a", "an", "the", "and", "or", "but", "of", "to", "in", "on", "at", "for", "from", "by", "with", "as", "per", "is", "are", "was", "were", "be", "been", "it", "its", "this", "that", "these", "those", "our", "your", "their", "we", "you", "they", "us", "them"]
-)
+_STOPWORDS = frozenset({
+    "a", "an", "the", "and", "or", "but", "of", "to", "in", "on", "at", "for", "from", "by",
+    "with", "as", "per", "is", "are", "was", "were", "be", "been", "it", "its",
+    "this", "that", "these", "those", "our", "your", "their", "we", "you", "they", "us", "them",
+})
 # A token is a number (optionally with currency symbol, separators and %) or a run of word
 # characters, so "$49/month" -> ["$49", "month"] and compares equal to "$49 per month".
 _TOKEN = re.compile(r"[$€£¥]?\d[\d.,]*%?|\w+")

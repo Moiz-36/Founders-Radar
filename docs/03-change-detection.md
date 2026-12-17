@@ -5,7 +5,7 @@ Decide whether a hash-changed piece of content is a *real* signal (pricing chang
 
 ## File structure
 ```
-backend/detection/change_detector.py    # detect_change(), meaningful_tokens(), embed(), cosine_similarity()
+backend/detection/change_detector.py    # detect_change(), meaningful_tokens(), embed()
 eval/change_detection_eval_set.json      # hand-labeled real-vs-noise examples, incl. long realistic pages
 eval/run_eval.py                         # runs detect_change() against the eval set, reports precision/recall
 tests/test_detection.py                  # unit tests, incl. the eval set as a regression gate
