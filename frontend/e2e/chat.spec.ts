@@ -25,7 +25,7 @@ test.describe("report chat", () => {
     await expect(page.getByText(`Fake answer to: ${question}`)).toBeVisible();
   });
 
-  test("chat needs a signed-in user (find.md #6)", async ({ request }) => {
+  test("chat needs a signed-in user", async ({ request }) => {
     const owner = await createUser();
     const { companyId } = await seedCompany(owner);
     const reportId = await seedReport(companyId);
@@ -41,7 +41,7 @@ test.describe("report chat", () => {
     expect(direct.status()).toBe(422);
   });
 
-  test("two viewers of one report never see or feed each other's chat (find.md #5)", async ({ browser, page }) => {
+  test("two viewers of one report never see or feed each other's chat", async ({ browser, page }) => {
     const owner = await createUser();
     const guest = await createUser();
     const { companyId } = await seedCompany(owner);
@@ -69,7 +69,7 @@ test.describe("report chat", () => {
     expect(JSON.stringify(guestCall!.messages)).not.toContain(ownerQuestion);
   });
 
-  test("a busy AI gives a clear message within the chat wait limit (find.md #18)", async ({ page }) => {
+  test("a busy AI gives a clear message within the chat wait limit", async ({ page }) => {
     const owner = await createUser();
     const { companyId } = await seedCompany(owner);
     const reportId = await seedReport(companyId);

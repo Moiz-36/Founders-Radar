@@ -3,16 +3,25 @@ endpoints, and funding_rounds RLS."""
 
 import threading
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
+from openai import RateLimitError
 from sqlalchemy import func, select
 
-from backend import main
-from backend.db.models import Competitor, FundingRoundRow
+from backend import llm, main
+from backend.db.models import (
+    Competitor,
+    FundingRoundRow,
+    PricePlanRow,
+    Snapshot,
+    Source,
+)
+from backend.db.session import engine
 from backend.discovery.search import SearchResult
-from backend.market import funding, stocks
+from backend.market import funding, pricing, stocks
 from backend.market.stocks import PriceHistory, PricePoint
 from tests.conftest import as_user
 
@@ -188,7 +197,7 @@ def test_funding_refresh_never_overwrites_a_user_ticker(session, company, monkey
 
 def test_lookup_missing_funding_checks_only_unchecked_and_survives_failures(session, company, monkeypatch):
     already = competitor(session, "Broken Co")
-    already.funding_checked_at = datetime.now(timezone.utc)  # checked recently
+    already.funding_checked_at = datetime.now(UTC)  # checked recently
     session.commit()
     looked_up = []
 
@@ -246,8 +255,6 @@ def test_funding_rounds_rls(db_conn, make_user):
 
 # --- pricing.py ----------------------------------------------------------------------------
 
-from backend.db.models import PricePlanRow, Snapshot, Source  # noqa: E402
-from backend.market import pricing  # noqa: E402
 
 
 def test_extract_price_plans_normalizes_and_never_guesses(monkeypatch):
@@ -271,7 +278,7 @@ def test_extract_price_plans_normalizes_and_never_guesses(monkeypatch):
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        # find.md #10: European formats used to lose a factor of ~1000 ("1.234,56" -> 1.23456).
+        # European formats used to lose a factor of ~1000 ("1.234,56" -> 1.23456).
         ("1.234,56", 1234.56),
         ("1 234,56", 1234.56),
         ("1 234,56", 1234.56),   # non-breaking space as thousands separator
@@ -313,7 +320,7 @@ def test_price_refresh_extracts_only_when_the_page_changed(session, company, mon
     assert len(calls) == 1  # unchanged page, not re-extracted
 
     session.add(Snapshot(source_id=source.id, content="pro $12/month",
-                         content_hash="h2", fetched_at=datetime(2030, 1, 1, tzinfo=timezone.utc)))
+                         content_hash="h2", fetched_at=datetime(2030, 1, 1, tzinfo=UTC)))
     session.commit()
     monkeypatch.setattr(main, "extract_price_plans", lambda n, t: [
         pricing.PricePlan("Pro", 12, "USD", "month", 12, None),
@@ -343,7 +350,7 @@ def test_price_refresh_failure_keeps_old_plans(session, company, monkeypatch):
 
 
 def test_price_refresh_that_finds_no_plans_keeps_the_old_ones(session, company, monkeypatch):
-    # find.md #9: an extraction returning nothing (a rate-limited AI call, a bot wall, a
+    # An extraction returning nothing (a rate-limited AI call, a bot wall, a
     # half-loaded page) used to delete the stored plans and leave nothing in their place.
     private = competitor(session, "Private Co")
     source = Source(competitor_id=private.id, source_type="pricing", url="https://p.co/pricing")
@@ -390,7 +397,7 @@ def run_twice_at_once(target):
 
 
 def test_concurrent_price_refreshes_store_one_set_of_plans(session, company, monkeypatch):
-    # find.md #2: a "refresh prices" click while the post-run refresh runs (or a double click)
+    # A "refresh prices" click while the post-run refresh runs (or a double click)
     # used to store every plan twice: both deleted the old rows, then both inserted.
     private = competitor(session, "Private Co")
     source = Source(competitor_id=private.id, source_type="pricing", url="https://p.co/pricing")
@@ -413,7 +420,7 @@ def test_concurrent_price_refreshes_store_one_set_of_plans(session, company, mon
 
 
 def test_concurrent_funding_refreshes_store_one_set_of_rounds(session, company, monkeypatch):
-    # find.md #3: same race for funding rounds.
+    # Same race for funding rounds.
     private = competitor(session, "Private Co")
     both_looked_up = threading.Barrier(2, timeout=10)
 
@@ -455,10 +462,7 @@ def test_price_plans_rls(db_conn, make_user):
 
 def test_price_endpoint_fails_fast_instead_of_outliving_the_frontend(session, company, monkeypatch):
     # The real extraction path, with Groq rate-limited for longer than the route can wait.
-    import httpx
-    from openai import RateLimitError
 
-    from backend import llm
 
     private = competitor(session, "Private Co")
     source = Source(competitor_id=private.id, source_type="pricing", url="https://p.co/pricing")
@@ -479,7 +483,7 @@ def test_price_endpoint_fails_fast_instead_of_outliving_the_frontend(session, co
     assert sleeps == []
 
 
-# --- find.md #20: no database transaction held open across slow AI calls ---------------------
+# --- No database transaction held open across slow AI calls ---------------------
 
 
 def open_transactions(db_conn) -> int:
@@ -525,13 +529,11 @@ def test_post_run_price_refresh_holds_no_transaction_during_the_ai_call(session,
 
 
 def test_database_pool_waits_a_bounded_time_for_a_connection():
-    from backend.db.session import engine
-
     assert engine.pool.timeout() <= 10  # fail fast instead of hanging a request for 30s
     assert engine.pool.size() >= 5
 
 
-# --- find.md #33: a competitor deleted mid-refresh is "not found", not "extraction failed" ---
+# --- A competitor deleted mid-refresh is "not found", not "extraction failed" ---
 
 
 def delete_competitor_during(db_conn, competitor_id, result):
@@ -562,12 +564,12 @@ def test_price_refresh_of_a_competitor_deleted_meanwhile_is_404(session, company
 
 
 def test_latest_snapshot_is_deterministic_when_two_share_a_timestamp(session, company):
-    # find.md #32: ordering by fetched_at alone let a tie pick either snapshot.
+    # Ordering by fetched_at alone let a tie pick either snapshot.
     private = competitor(session, "Private Co")
     source = Source(competitor_id=private.id, source_type="pricing", url="https://p.co/pricing")
     session.add(source)
     session.flush()
-    at = datetime(2030, 1, 1, tzinfo=timezone.utc)
+    at = datetime(2030, 1, 1, tzinfo=UTC)
     high, low = uuid.UUID(int=2**128 - 1), uuid.UUID(int=1)
     for order in ((high, low), (low, high)):  # whichever order they were written in
         session.execute(Snapshot.__table__.delete().where(Snapshot.source_id == source.id))
@@ -579,7 +581,7 @@ def test_latest_snapshot_is_deterministic_when_two_share_a_timestamp(session, co
         assert [h for _, h, _ in main._latest_pricing_snapshots(private.id)] == ["h-high"]
 
 
-# --- find.md #26: a pricing page with no plans isn't sent to the AI again ---------------------
+# --- A pricing page with no plans isn't sent to the AI again ---------------------
 
 
 def test_a_pricing_page_with_no_plans_is_not_re_extracted_until_it_changes(session, company, monkeypatch):
@@ -597,7 +599,7 @@ def test_a_pricing_page_with_no_plans_is_not_re_extracted_until_it_changes(sessi
     assert calls == ["talk to sales"]
 
     session.add(Snapshot(source_id=source.id, content="pro $9", content_hash="h2",
-                         fetched_at=datetime(2030, 1, 1, tzinfo=timezone.utc)))
+                         fetched_at=datetime(2030, 1, 1, tzinfo=UTC)))
     session.commit()
     main.refresh_company_prices(company)
     assert calls == ["talk to sales", "pro $9"]
@@ -625,11 +627,11 @@ def test_a_failed_extraction_is_retried_next_time(session, company, monkeypatch)
     assert len(calls) == 2
 
 
-# --- find.md #27: funding is checked again after a while ----------------------------------------
+# --- Funding is checked again after a while ----------------------------------------
 
 
 def test_funding_is_rechecked_after_30_days(session, company, monkeypatch):
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     stale, fresh, today = (competitor(session, n) for n in ("Private Co", "Public Co", "Broken Co"))
     stale.funding_checked_at = now - main.FUNDING_RECHECK_AFTER - timedelta(days=1)
     fresh.funding_checked_at = now - timedelta(days=1)
@@ -641,7 +643,7 @@ def test_funding_is_rechecked_after_30_days(session, company, monkeypatch):
     assert looked_up == ["Private Co"]
 
 
-# --- find.md #28: a ticker filled in automatically can be corrected automatically --------------
+# --- A ticker filled in automatically can be corrected automatically --------------
 
 
 def test_an_automatic_ticker_is_corrected_by_a_later_lookup(session, company, monkeypatch):
@@ -673,7 +675,7 @@ def test_a_ticker_the_user_typed_is_never_replaced(session, db_conn, make_user, 
 
 
 def test_plans_near_the_bottom_of_a_long_pricing_page_are_kept(monkeypatch):
-    # find.md #29: everything after the first 9,000 characters used to be dropped.
+    # Everything after the first 9,000 characters used to be dropped.
     filler = "feature comparison row. " * 500  # ~12,000 characters
     page = f"starter $9 per month. {filler} enterprise $99 per month."
     seen = []

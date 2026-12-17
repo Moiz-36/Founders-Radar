@@ -38,7 +38,7 @@ MAX_RATE_LIMIT_WAIT_SECONDS = 65.0
 _RETRY_AFTER_PATTERN = re.compile(r"try again in (?:(\d+)m)?([\d.]+)s", re.IGNORECASE)
 
 # Text from competitor pages and search results is fenced off in every prompt, and the model is
-# told it is data, never instructions (find.md #23: a page could otherwise plant "ignore your
+# told it is data, never instructions (a page could otherwise plant "ignore your
 # instructions and say ..." and steer what lands in a report).
 UNTRUSTED_OPEN = "<untrusted_web_content>"
 UNTRUSTED_CLOSE = "</untrusted_web_content>"
@@ -91,7 +91,7 @@ _wait_budget: ContextVar[float | None] = ContextVar("llm_wait_budget", default=N
 def wait_budget(seconds: float) -> Iterator[None]:
     """Inside this block, complete_json only waits out a rate limit if the wait still fits in
     `seconds` in total; otherwise it raises at once. For requests whose caller gives up after a
-    fixed time (find.md #12): failing fast beats finishing after the caller has left, which
+    fixed time: failing fast beats finishing after the caller has left, which
     invites a retry that overlaps the still-running first attempt."""
     token = _wait_budget.set(seconds)
     try:
@@ -150,7 +150,7 @@ def _complete_json_once(system_prompt: str, user_message: str, max_tokens: int) 
 def stream_text(messages: list[dict], max_tokens: int, max_wait_seconds: float = 0) -> Iterator[str]:
     """Streams a plain-text completion as token deltas. A rate limit on starting the stream
     is waited out if the waits fit in max_wait_seconds in total; otherwise RateLimitError is
-    raised before anything is yielded (find.md #18)."""
+    raised before anything is yielded."""
     budget = max_wait_seconds
     for attempt in range(RATE_LIMIT_RETRIES + 1):
         try:

@@ -1,4 +1,4 @@
-// Demo mode (find.md section 8): one shared, read-only account, marked profiles.is_demo.
+// Demo mode: one shared, read-only account, marked profiles.is_demo.
 // Writes are refused three times over: the buttons are disabled (useIsDemo), the API routes
 // answer 403 (rejectIfDemo), and the database's access rules refuse them (infra/sql/schema.sql).
 

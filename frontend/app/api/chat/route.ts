@@ -12,8 +12,8 @@ type ChatScope = "report" | "company";
 // - company scope: RLS on target_companies is owner-only (no sharing), so this select returns a
 //   row only for the company's own owner.
 //
-// History is no longer sent from the client (Phase 3 — see docs/decisions.md): the backend
-// loads and persists it itself via chat_messages, so a refresh doesn't lose the conversation.
+// The client sends only the question: the backend loads and saves the history itself
+// (chat_messages), so a refresh doesn't lose the conversation.
 // The response is streamed straight through as plain text (the backend streams tokens as
 // they're generated) rather than buffered into JSON.
 export async function POST(request: NextRequest) {
@@ -31,7 +31,7 @@ export async function POST(request: NextRequest) {
   }
 
   const supabase = await createClient();
-  // Chat needs a signed-in user (find.md #6): each answer is a paid AI call, and each person's
+  // Chat needs a signed-in user: each answer is a paid AI call, and each person's
   // history is kept private to them, so the backend is told who is asking.
   const {
     data: { user },

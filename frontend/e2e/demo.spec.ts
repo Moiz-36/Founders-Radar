@@ -3,7 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { E2E } from "./env";
 import { admin } from "./helpers";
 
-// Demo mode (find.md section 8). Seed idempotency is covered by tests/test_demo.py; the demo
+// Demo mode. Seed idempotency is covered by tests/test_demo.py; the demo
 // sign-in is rate limited per IP (10 a minute), so these tests sign in once each.
 
 async function tryDemo(page: Page) {

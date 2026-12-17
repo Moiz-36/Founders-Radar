@@ -13,6 +13,7 @@ from urllib.robotparser import RobotFileParser
 
 import requests
 from bs4 import BeautifulSoup
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from backend.browser import chromium
 from backend.settings import env_url
@@ -36,7 +37,7 @@ _robots_cache: dict[str, tuple[float, RobotFileParser]] = {}
 def _allowed_test_hosts() -> set[str]:
     """Hosts named in FETCH_ALLOW_HOSTS may be fetched even though they are not public: the
     end-to-end tests serve fixture competitor sites on 127.0.0.1. Ignored on Cloud Run
-    (K_SERVICE set), so a stray setting there can't reopen find.md #7."""
+    (K_SERVICE set), so a stray setting there can't open the internal-address hole."""
     if os.environ.get("K_SERVICE"):
         return set()
     return {host.strip().lower() for host in os.environ.get("FETCH_ALLOW_HOSTS", "").split(",") if host.strip()}
@@ -46,7 +47,7 @@ def is_public_http_url(url: str) -> bool:
     """True only for an http(s) URL whose host resolves exclusively to public internet
     addresses. Source URLs are typed in by users and fetched from inside Cloud Run, so without
     this anyone could make the backend fetch (and store, and show them) internal addresses:
-    localhost, private networks, or the cloud metadata server (find.md #7). A host with any
+    localhost, private networks, or the cloud metadata server. A host with any
     non-public answer is refused, which also covers DNS that mixes public and private records."""
     try:
         parsed = urlparse(url)
@@ -125,11 +126,11 @@ def render_with_playwright(url: str, timeout_ms: int = PLAYWRIGHT_TIMEOUT_MS) ->
         page.route("**/*", block_non_public_requests)
         # Wait for the DOM, then give scripts a short, bounded chance to fill the page. Waiting
         # for "networkidle" alone timed out on pages that never go quiet (chat widgets,
-        # analytics polling), failing the source even though its content had loaded (#22).
+        # analytics polling), failing the source even though its content had loaded.
         page.goto(url, timeout=timeout_ms, wait_until="domcontentloaded")
         try:
             page.wait_for_load_state("networkidle", timeout=SETTLE_WAIT_MS)
-        except Exception:  # noqa: BLE001, S110 - a busy page is fine; read what has loaded
+        except PlaywrightTimeoutError:  # a busy page is fine; read what has loaded
             pass
         return page.content()
 
@@ -152,8 +153,7 @@ class BaseCollector(ABC):
         self._last_request_at: float | None = None
 
     @abstractmethod
-    def fetch_raw(self) -> str:
-        """Fetch and return the raw text content for this source."""
+    def fetch_raw(self) -> str: ...
 
     def _robots_check_url(self) -> str:
         """URL to check against robots.txt before fetching. Override when `self.url` isn't

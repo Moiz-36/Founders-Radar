@@ -81,9 +81,9 @@ COLLECTOR_BY_SOURCE_TYPE: dict[str, type[BaseCollector]] = {
 }
 
 __all__ = [
+    "COLLECTOR_BY_SOURCE_TYPE",
     "BaseCollector",
     "CollectedContent",
-    "COLLECTOR_BY_SOURCE_TYPE",
     "CommunityCollector",
     "FeatureCollector",
     "GeneralCollector",

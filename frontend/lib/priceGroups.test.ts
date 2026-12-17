@@ -18,7 +18,7 @@ function plan(fields: Partial<PricePlan> & { id: string; monthly_price: number }
 
 describe("groupPaidPlans", () => {
   it("never ranks different currencies or per-seat and flat prices in one list", () => {
-    // find.md #11: €49 and $49 were ranked as if equal, and per-seat prices sat beside flat
+    // €49 and $49 were ranked as if equal, and per-seat prices sat beside flat
     // ones on the same scale.
     const groups = groupPaidPlans(
       [

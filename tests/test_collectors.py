@@ -1,12 +1,19 @@
 import ipaddress
 import socket
+from contextlib import contextmanager
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 import requests
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
-from backend.collectors import COLLECTOR_BY_SOURCE_TYPE, CommunityCollector, NewsCollector, PricingCollector
-from backend.collectors import base
+from backend.collectors import (
+    COLLECTOR_BY_SOURCE_TYPE,
+    CommunityCollector,
+    NewsCollector,
+    PricingCollector,
+    base,
+)
 from backend.collectors.base import BaseCollector, html_to_text
 
 
@@ -86,7 +93,7 @@ def fake_dns(monkeypatch):
     ],
 )
 def test_is_public_http_url(url, public):
-    # find.md #7: users type source URLs, and the backend fetches them from inside Cloud Run.
+    # Users type source URLs, and the backend fetches them from inside Cloud Run.
     assert base.is_public_http_url(url) is public
 
 
@@ -301,20 +308,19 @@ class _NeverQuietPage:
     def goto(self, url, wait_until=None, timeout=None):
         self.waits.append(("goto", wait_until))
         if wait_until == "networkidle":
-            raise TimeoutError("network never went idle")
+            raise PlaywrightTimeoutError("network never went idle")
 
     def wait_for_load_state(self, state, timeout=None):
         self.waits.append(("wait", state, timeout))
-        raise TimeoutError("network never went idle")
+        raise PlaywrightTimeoutError("network never went idle")
 
     def content(self):
         return "<html><body>Pro $49/month</body></html>"
 
 
 def test_rendering_a_page_that_never_goes_quiet_still_returns_it(monkeypatch):
-    # find.md #22: waiting for "networkidle" timed out on pages that poll forever, so their
+    # Waiting for "networkidle" timed out on pages that poll forever, so their
     # source failed every run even though the content had loaded.
-    from contextlib import contextmanager
 
     page = _NeverQuietPage()
 

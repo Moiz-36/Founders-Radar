@@ -6,7 +6,6 @@ import pytest
 from backend.detection.change_detector import (
     EMBEDDING_DIM,
     MAX_REGIONS,
-    cosine_similarity,
     detect_change,
     embed,
     meaningful_tokens,
@@ -124,9 +123,4 @@ def test_embed_sees_the_end_of_long_pages():
     head = " ".join(f"compliance automation platform section {i}" for i in range(100))
     a = embed(head + " " + "pricing starter growth enterprise plans " * 40)
     b = embed(head + " " + "kubernetes container orchestration clusters " * 40)
-    assert cosine_similarity(a, b) < 0.99
-
-
-def test_cosine_similarity_handles_zero_vectors():
-    assert cosine_similarity([0.0, 0.0], [1.0, 0.0]) == 0.0
-    assert cosine_similarity([1.0, 0.0], [1.0, 0.0]) == pytest.approx(1.0)
+    assert np.dot(a, b) < 0.99  # both unit length, so this is their cosine similarity

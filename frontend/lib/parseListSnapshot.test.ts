@@ -6,7 +6,7 @@ describe("parseListSnapshot", () => {
     expect(parseListSnapshot("launch — https://x.com/a (points: 5)")?.[0].url).toBe("https://x.com/a");
   });
 
-  it("drops links that aren't http(s), since the text comes from scraped pages (find.md #24)", () => {
+  it("drops links that aren't http(s), since the text comes from scraped pages", () => {
     const items = parseListSnapshot("bad — javascript:alert(1) (points: 5) worse — data:text/html,x (points: 1)");
     expect(items?.map((i) => i.url)).toEqual([null, null]);
   });

@@ -35,8 +35,7 @@ REGION_CONTEXT_WORDS = 12
 MAX_REGIONS = 20
 
 _STOPWORDS = frozenset(
-    "a an the and or but of to in on at for from by with as per is are was were be been it its "
-    "this that these those our your their we you they us them".split()
+    ["a", "an", "the", "and", "or", "but", "of", "to", "in", "on", "at", "for", "from", "by", "with", "as", "per", "is", "are", "was", "were", "be", "been", "it", "its", "this", "that", "these", "those", "our", "your", "their", "we", "you", "they", "us", "them"]
 )
 # A token is a number (optionally with currency symbol, separators and %) or a run of word
 # characters, so "$49/month" -> ["$49", "month"] and compares equal to "$49 per month".
@@ -49,9 +48,9 @@ _model = None
 def _get_model():
     global _model
     if _model is None:
-        # Imported lazily: loading torch + the model takes seconds and ~500 MB, which tests
-        # and the diff-only code paths below never need.
-        from sentence_transformers import SentenceTransformer
+        # Loading torch + the model takes seconds and ~500 MB, which tests and the diff-only
+        # code paths below never need.
+        from sentence_transformers import SentenceTransformer  # noqa: PLC0415
 
         _model = SentenceTransformer(EMBEDDING_MODEL)
     return _model
@@ -71,12 +70,6 @@ def embed(text: str) -> list[float]:
     mean = np.asarray(vectors).mean(axis=0)
     norm = np.linalg.norm(mean)
     return (mean / norm if norm else mean).tolist()
-
-
-def cosine_similarity(a: list[float], b: list[float]) -> float:
-    a_arr, b_arr = np.array(a), np.array(b)
-    denom = np.linalg.norm(a_arr) * np.linalg.norm(b_arr)
-    return float(np.dot(a_arr, b_arr) / denom) if denom else 0.0
 
 
 def meaningful_tokens(word: str) -> list[str]:

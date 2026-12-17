@@ -1,4 +1,4 @@
-"""find.md #1: code deployed before infra/sql/schema.sql was applied fails later with
+"""Code deployed before infra/sql/schema.sql was applied fails later with
 "column/relation does not exist". The backend now compares the live database with what the
 code expects, at startup and in /health."""
 
@@ -47,9 +47,8 @@ def test_health_and_startup_report_schema_problems(monkeypatch, caplog):
 
 
 def test_tables_only_the_frontend_uses_are_checked_too():
-    # The API routes' usage limits need audit_events (find.md #25/#37); new columns the backend
+    # The API routes' usage limits need audit_events; new columns the backend
     # reads need to be there before it starts.
-    from backend.db.schema_check import expected_schema
 
     expected = expected_schema()
     assert {"user_id", "action", "subject_id", "created_at"} <= expected["audit_events"]

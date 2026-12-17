@@ -22,7 +22,7 @@ export interface SourceDraft {
 
 export interface CompetitorDraft {
   // Stable for the row's lifetime, so a running source lookup finds its row even if the
-  // founder renames it or adds/removes other rows meanwhile (find.md #14).
+  // founder renames it or adds/removes other rows meanwhile.
   id: string;
   name: string;
   website: string;
@@ -43,7 +43,7 @@ export interface NewCompanyDraft {
   discovering: boolean;
   discoveryNote: string | null;
   error: string | null;
-  // The signed-in user the draft belongs to (find.md #30): another user in the same tab never
+  // The signed-in user the draft belongs to: another user in the same tab never
   // sees it. See claimDraftFor().
   ownerId?: string | null;
 }
@@ -197,7 +197,7 @@ export async function discoverSourcesFor(id: string) {
 
 export async function runDiscovery() {
   const { companyName, companyWebsite, discovering } = current();
-  if (discovering) return; // already running: a second click must not start another (find.md #13)
+  if (discovering) return; // already running: a second click must not start another
   if (!companyName.trim()) {
     updateDraft({ error: "Enter a company name first." });
     return;
@@ -224,7 +224,7 @@ export async function runDiscovery() {
 
     // Keep anything the founder already entered by hand (or their own company); replace only
     // rows that are still blank. A found competitor the founder already has (same name, any
-    // case) is skipped, so their own links are never overwritten or duplicated (find.md #15).
+    // case) is skipped, so their own links are never overwritten or duplicated.
     const kept = current().competitors.filter((c) => c.name.trim() || c.isSelf);
     const known = new Set(kept.map((c) => c.name.trim().toLowerCase()));
     const added = found

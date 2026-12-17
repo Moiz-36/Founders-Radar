@@ -14,21 +14,23 @@ infra/sql/schema.sql is applied on top of minimal stand-ins for Supabase's `auth
 
 import json
 import os
+import shutil
 import socket
 import tempfile
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
+import pgserver
+import psutil
+import psycopg
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCHEMA_SQL = REPO_ROOT / "infra" / "sql" / "schema.sql"
 
 # --- Start the throwaway database before importing backend --------------------------------
-
-import pgserver  # noqa: E402
-import psycopg  # noqa: E402
 
 _PG_DIR = Path(tempfile.gettempdir()) / "founders_radar_pytest_pg"
 
@@ -37,19 +39,17 @@ def _stop_leftover_postgres(data_dir: Path) -> None:
     """Stop any postgres still running on `data_dir`. A killed test run leaves one behind; it
     keeps the cluster's log file open, so the next run's server can't start (Windows reports a
     "sharing violation" and pg_ctl times out)."""
-    import psutil
-
     def same_dir(path: str) -> bool:  # postgres reports the -D path with forward slashes
         return os.path.normcase(Path(path).resolve()) == os.path.normcase(data_dir.resolve())
 
     for proc in psutil.process_iter(attrs=["name", "cmdline"]):
         cmdline = proc.info["cmdline"] or []
-        if (proc.info["name"] or "").lower().startswith("postgres") and "-D" in cmdline[:-1]:
-            if same_dir(cmdline[cmdline.index("-D") + 1]):
-                victims = [proc, *proc.children(recursive=True)]
-                for victim in victims:
-                    victim.kill()
-                psutil.wait_procs(victims, timeout=10)
+        is_postgres = (proc.info["name"] or "").lower().startswith("postgres") and "-D" in cmdline[:-1]
+        if is_postgres and same_dir(cmdline[cmdline.index("-D") + 1]):
+            victims = [proc, *proc.children(recursive=True)]
+            for victim in victims:
+                victim.kill()
+            psutil.wait_procs(victims, timeout=10)
     # pgserver caches a server object per folder, and the one from the failed start is broken.
     pgserver.PostgresServer._instances.pop(data_dir.resolve(), None)
 
@@ -57,11 +57,9 @@ def _stop_leftover_postgres(data_dir: Path) -> None:
 def start_pg_server(data_dir: Path, get_server, stop_leftovers):
     """Start the test Postgres. If a crashed earlier run broke the cluster, stop its server,
     delete the cluster (it only ever holds throwaway test data) and start once more."""
-    import shutil
-
     try:
         return get_server(str(data_dir))
-    except Exception:
+    except Exception:  # noqa: BLE001 - any failed start gets one wipe-and-retry; a second failure is raised
         stop_leftovers(data_dir)
         shutil.rmtree(data_dir)
         return get_server(str(data_dir))
@@ -73,8 +71,6 @@ _server = start_pg_server(
 def database_uri(admin_uri: str, name: str) -> str:
     """`admin_uri` pointed at database `name`. On Linux pgserver uses a Unix socket whose path
     sits in the query string (`...@/postgres?host=/tmp/...`), so only the URL path may change."""
-    from urllib.parse import urlsplit
-
     return urlsplit(admin_uri)._replace(path=f"/{name}").geturl()
 
 
@@ -127,6 +123,13 @@ def _create_test_database() -> None:
 
 _create_test_database()
 
+# `backend` may only be imported now, after the environment above is pinned.
+from backend.analysis import analyst  # noqa: E402
+from backend.chat import qa  # noqa: E402
+from backend.collectors import base  # noqa: E402
+from backend.db.models import Competitor, Source, TargetCompany  # noqa: E402
+from backend.db.session import SessionLocal  # noqa: E402
+from backend.report import assembler  # noqa: E402
 
 # --- Network guard -------------------------------------------------------------------------
 
@@ -168,8 +171,6 @@ def clean_db():
 
 @pytest.fixture
 def session():
-    from backend.db.session import SessionLocal
-
     with SessionLocal() as s:
         yield s
 
@@ -206,8 +207,6 @@ def make_user(db_conn):
 def make_company(session):
     """Creates a company with competitors and sources. `sources` maps competitor name to a
     list of (source_type, url)."""
-    from backend.db.models import Competitor, Source, TargetCompany
-
     def _make(name="Acme", owner_id=None, sources=None, interval=7):
         company = TargetCompany(name=name, owner_id=owner_id, report_interval_days=interval)
         session.add(company)
@@ -279,8 +278,6 @@ class FakeLLM:
 
 @pytest.fixture
 def fake_web(monkeypatch):
-    from backend.collectors import base
-
     web = FakeWeb()
     for cls in (base.StaticPageCollector, base.RenderedPageCollector, base.HackerNewsCollector):
         monkeypatch.setattr(cls, "fetch_raw", lambda self: web.fetch(self))
@@ -297,10 +294,21 @@ def fake_web(monkeypatch):
 
 @pytest.fixture
 def fake_llm(monkeypatch):
-    from backend.analysis import analyst
-    from backend.report import assembler
-
     llm = FakeLLM()
     monkeypatch.setattr(analyst, "complete_json", llm)
     monkeypatch.setattr(assembler, "complete_json", llm)
     return llm
+
+
+@pytest.fixture
+def fake_chat(monkeypatch):
+    """Replaces the chat model's stream; returns the list of prompts it was sent."""
+    prompts = []
+
+    def stream(messages, max_tokens, **kwargs):
+        prompts.append(messages)
+        yield "Answer "
+        yield "text."
+
+    monkeypatch.setattr(qa, "stream_text", stream)
+    return prompts

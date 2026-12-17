@@ -21,7 +21,7 @@ from backend.llm import UNTRUSTED_RULE, complete_json, untrusted
 # provider's per-minute token limit even for an unusually long page.
 MAX_PAGE_CHARS = 9000
 # A longer page is read in overlapping pieces of MAX_PAGE_CHARS (so a plan cut at a boundary is
-# whole in one of them), and the plans are merged (find.md #29). Bounded: each piece is one
+# whole in one of them), and the plans are merged. Bounded: each piece is one
 # AI call.
 CHUNK_OVERLAP_CHARS = 600
 MAX_CHUNKS = 3

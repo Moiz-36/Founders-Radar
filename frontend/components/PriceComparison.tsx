@@ -101,7 +101,7 @@ export function PriceComparison({
       try {
         const res = await fetch(`/api/competitors/${c.id}/prices`, { method: "POST" });
         if (res.status === 429) {
-          // Hourly limit reached (find.md #25): say so once rather than listing every competitor.
+          // Hourly limit reached: say so once rather than listing every competitor.
           setLimitNote((await res.json().catch(() => ({}))).error ?? "Too many refreshes this hour. Try again later.");
           break;
         }

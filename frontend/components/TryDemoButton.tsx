@@ -1,4 +1,4 @@
-// "Try the demo" (find.md section 8): a plain form post, so it works before any JS loads. The
+// "Try the demo": a plain form post, so it works before any JS loads. The
 // route signs the visitor into the shared, read-only demo account and redirects to the dashboard.
 export function TryDemoButton({ className }: { className?: string }) {
   return (

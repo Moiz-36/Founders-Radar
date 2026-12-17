@@ -13,7 +13,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 
 import requests
 from fastapi import FastAPI, HTTPException, Request
@@ -29,6 +29,7 @@ from backend.analysis.analyst import (
 )
 from backend.analysis.validator import validate_signal
 from backend.chat.qa import (
+    HISTORY_TURNS_KEPT,
     ChatMessage,
     CompetitorSummary,
     SignalContext,
@@ -51,7 +52,6 @@ from backend.db.models import (
 )
 from backend.db.schema_check import expected_schema, schema_problems
 from backend.db.session import SessionLocal, engine
-from backend.settings import env_int
 from backend.detection.change_detector import detect_change, embed
 from backend.discovery import find_competitors, find_sources
 from backend.llm import wait_budget
@@ -61,6 +61,7 @@ from backend.market.stocks import fetch_price_history
 from backend.report.assembler import assemble_report
 from backend.report.pdf_renderer import render_report_pdf
 from backend.scoring.scorer import score_signal
+from backend.settings import env_int
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("founders_radar.pipeline")
@@ -102,7 +103,7 @@ PIPELINE_SHARED_SECRET = os.environ.get("PIPELINE_SHARED_SECRET")
 
 # A running run writes run_heartbeat_at this often. One with no heartbeat for RUN_STALE_AFTER is
 # assumed dead (its instance was shut down mid-run) and may be claimed again; a slow run that
-# is still alive keeps beating and is never claimed twice (find.md #16/#17).
+# is still alive keeps beating and is never claimed twice.
 RUN_HEARTBEAT_INTERVAL_SECONDS = 60.0
 RUN_STALE_AFTER = timedelta(minutes=5)
 # The scheduled pass stops *starting* new companies after this long, so it answers within
@@ -151,7 +152,7 @@ def missing_settings() -> list[str]:
 
 
 def feature_enabled(name: str) -> bool:
-    """Switches for expensive steps (find.md #38), read on every use so a changed setting
+    """Switches for expensive steps, read on every use so a changed setting
     takes effect on the next request: AUTO_FUNDING_LOOKUP and AUTO_PRICE_EXTRACTION (the
     automatic steps after a run; the founder's own refresh buttons keep working) and
     CHAT_ENABLED. On unless set to false/0/no/off."""
@@ -183,7 +184,7 @@ def health():
     return body
 
 
-# --- Demo mode (find.md section 8) ---------------------------------------------------------
+# --- Demo mode ---------------------------------------------------------
 # One shared, read-only account (profiles.is_demo, set by backend/db/demo_seed.py). Its data is
 # invented, so it is never run; visitors may chat with it live, within a shared hourly cap.
 
@@ -263,7 +264,7 @@ def claim_run(company_id: uuid.UUID) -> uuid.UUID | None:
     company doesn't exist or a live run is already in progress. Prevents a double-click (or the
     scheduler overlapping a manual run) from processing the same sources twice and creating
     duplicate signals. Pass the id to execute_claimed_run."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     run_id = uuid.uuid4()
     with SessionLocal() as session:
         claimed = session.execute(
@@ -291,7 +292,7 @@ def _finish_run(company_id: uuid.UUID, run_id: uuid.UUID, status: str) -> None:
         session.execute(
             update(TargetCompany)
             .where(TargetCompany.id == company_id, TargetCompany.run_id == run_id)
-            .values(run_status=status, run_finished_at=datetime.now(timezone.utc))
+            .values(run_status=status, run_finished_at=datetime.now(UTC))
         )
         session.commit()
 
@@ -303,7 +304,7 @@ def _beat(company_id: uuid.UUID, run_id: uuid.UUID, stop: threading.Event) -> No
                 session.execute(
                     update(TargetCompany)
                     .where(TargetCompany.id == company_id, TargetCompany.run_id == run_id)
-                    .values(run_heartbeat_at=datetime.now(timezone.utc))
+                    .values(run_heartbeat_at=datetime.now(UTC))
                 )
                 session.commit()
         except Exception:
@@ -383,7 +384,7 @@ def _latest_activity(session, company_id: uuid.UUID) -> datetime | None:
         .where(Competitor.target_company_id == company_id)
     ).scalar_one_or_none()
     timestamps = [
-        t if t.tzinfo else t.replace(tzinfo=timezone.utc) for t in (latest_report_at, latest_check_at) if t
+        t if t.tzinfo else t.replace(tzinfo=UTC) for t in (latest_report_at, latest_check_at) if t
     ]
     return max(timestamps) if timestamps else None
 
@@ -394,7 +395,7 @@ def _is_report_due(session, target_company: TargetCompany) -> bool:
     latest = _latest_activity(session, target_company.id)
     if latest is None:
         return True
-    elapsed = datetime.now(timezone.utc) - latest
+    elapsed = datetime.now(UTC) - latest
     return elapsed >= timedelta(days=target_company.report_interval_days) - DUE_CHECK_GRACE
 
 
@@ -407,7 +408,7 @@ def run_pipeline_for_all_active_companies() -> list[dict]:
     with SessionLocal() as session:
         demo_owners = _demo_user_ids(session)
         companies = [c for c in session.execute(select(TargetCompany)).scalars() if c.owner_id not in demo_owners]
-        never = datetime.min.replace(tzinfo=timezone.utc)
+        never = datetime.min.replace(tzinfo=UTC)
         due = sorted(
             (c for c in companies if _is_report_due(session, c)),
             key=lambda c: _latest_activity(session, c.id) or never,
@@ -454,8 +455,8 @@ def run_pipeline_for_target(
             try:
                 # A savepoint per source: if anything fails part-way (Groq rate limit, bad
                 # JSON, a scrape error), the new snapshot and content hash are rolled back
-                # with it. Previously they were committed anyway, so the next run saw an
-                # unchanged hash and that change was never reported.
+                # with it; kept, the next run would see an unchanged hash and never report
+                # that change.
                 with session.begin_nested():
                     if _process_source(session, source) is not None:
                         new_signal_count += 1
@@ -517,7 +518,7 @@ def _process_source(session, source: Source) -> Signal | None:
 
     collected = collector.collect(source.last_content_hash)
     # Every successful fetch counts as a check, changed or not — _is_report_due() relies on it.
-    source.last_checked_at = datetime.now(timezone.utc)
+    source.last_checked_at = datetime.now(UTC)
     if collected is None:
         logger.info("No change for %s", source.url)
         return None
@@ -525,7 +526,7 @@ def _process_source(session, source: Source) -> Signal | None:
     latest_snapshot = session.execute(
         select(Snapshot)
         .where(Snapshot.source_id == source.id)
-        .order_by(Snapshot.fetched_at.desc(), Snapshot.id.desc())  # ties: find.md #32
+        .order_by(Snapshot.fetched_at.desc(), Snapshot.id.desc())  # id breaks fetched_at ties
         .limit(1)
     ).scalar_one_or_none()
 
@@ -634,7 +635,7 @@ def company_stock_prices(target_company_id: str) -> dict:
         competitor_id, name, ticker = target
         try:
             history = fetch_price_history(ticker)
-        except Exception as exc:  # unknown symbol, provider outage — reported per ticker
+        except (requests.RequestException, ValueError) as exc:  # provider outage / unknown symbol
             logger.warning("Stock prices for %s (%s) failed: %s", name, ticker, exc)
             return None, {"competitor_id": competitor_id, "name": name, "ticker": ticker, "error": str(exc)[:200]}
         return {
@@ -688,10 +689,10 @@ def _refresh_funding(competitor_id: uuid.UUID, name: str, website: str | None) -
     """Looks up one competitor's funding (web search + LLM), replaces its stored rounds and
     fills in a stock ticker if it's publicly traded. Returns (rounds now stored, ticker).
     Raises without touching stored data if the lookup fails. A lookup that finds no rounds
-    keeps the stored ones: a search glitch shouldn't erase a funding history (find.md #9).
+    keeps the stored ones: a search glitch shouldn't erase a funding history.
 
     No database session is open during the search and AI call; the result is written in its
-    own short transaction afterwards (find.md #20)."""
+    own short transaction afterwards."""
     profile = find_funding(name, website)
     with SessionLocal() as session:
         competitor = session.get(Competitor, competitor_id)
@@ -707,13 +708,13 @@ def _refresh_funding(competitor_id: uuid.UUID, name: str, website: str | None) -
                     source_url=r.source_url,
                 ))
         # Fill in or correct a ticker the lookup itself set earlier; never overwrite one the
-        # founder set, and never clear one because a lookup came back empty (find.md #28).
+        # founder set, and never clear one because a lookup came back empty.
         # A ticker the founder removed stays removed (ticker_cleared, set by the database).
         if profile.ticker and ((competitor.stock_ticker is None and not competitor.ticker_cleared)
                                or competitor.ticker_auto):
             competitor.stock_ticker = profile.ticker
             competitor.ticker_auto = True
-        competitor.funding_checked_at = datetime.now(timezone.utc)
+        competitor.funding_checked_at = datetime.now(UTC)
         ticker = competitor.stock_ticker
         session.commit()
         count = session.execute(
@@ -742,11 +743,11 @@ FUNDING_RECHECK_AFTER = timedelta(days=30)
 
 def lookup_missing_funding(company_id: uuid.UUID) -> None:
     """After a run, looks up funding/ticker for competitors never checked, or not checked for
-    FUNDING_RECHECK_AFTER (new rounds get announced; find.md #27), so the Market section stays
+    FUNDING_RECHECK_AFTER (new rounds get announced), so the Market section stays
     filled in without the founder having to ask. One
     competitor at a time (each is a search + LLM call); one failure doesn't stop the rest,
     and a competitor that failed stays unchecked, so the next run tries it again."""
-    recheck_before = datetime.now(timezone.utc) - FUNDING_RECHECK_AFTER
+    recheck_before = datetime.now(UTC) - FUNDING_RECHECK_AFTER
     with SessionLocal() as session:
         unchecked = session.execute(
             select(Competitor.id, Competitor.name, Competitor.website).where(
@@ -798,7 +799,7 @@ def _latest_pricing_snapshots(competitor_id: uuid.UUID) -> list[tuple[uuid.UUID,
             snapshot = session.execute(
                 select(Snapshot.content_hash, Snapshot.content)
                 .where(Snapshot.source_id == source_id)
-                .order_by(Snapshot.fetched_at.desc(), Snapshot.id.desc())  # ties: find.md #32
+                .order_by(Snapshot.fetched_at.desc(), Snapshot.id.desc())  # id breaks fetched_at ties
                 .limit(1)
             ).first()
             if snapshot is None:
@@ -817,13 +818,13 @@ def _stored_price_hash(session, source_id: uuid.UUID) -> str | None:
 
 def _refresh_prices(competitor_id: uuid.UUID, name: str) -> int:
     """Returns the number of plans now stored for this competitor. No database session is
-    open during the AI call (find.md #20): pages to extract are read first, each result is
+    open during the AI call: pages to extract are read first, each result is
     written in its own short transaction."""
     for source_id, content_hash, content in _latest_pricing_snapshots(competitor_id):
         plans = extract_price_plans(name, content)
         if not plans:
-            # Nothing extracted: keep what's stored (find.md #9), and remember this page version
-            # so it isn't sent to the AI again until it changes (#26). An AI error raises
+            # Nothing extracted: keep what's stored, and remember this page version
+            # so it isn't sent to the AI again until it changes. An AI error raises
             # instead, so it is retried next time.
             with SessionLocal() as session:
                 session.execute(update(Source).where(Source.id == source_id).values(prices_checked_hash=content_hash))
@@ -916,8 +917,6 @@ class ChatRequest(BaseModel):
 # Per user, per hour, across all their chats. A message is a live Groq call, so this bounds
 # cost and abuse without one person using up the limit for everyone else.
 CHAT_RATE_LIMIT_PER_HOUR = 30
-# Past messages loaded for context — matches backend/chat/qa.py's HISTORY_TURNS_KEPT.
-CHAT_HISTORY_ROWS = 6
 # How many of a company's most recent signals to always include for orientation-type
 # questions ("anything new this month?") that semantic search alone wouldn't surface well.
 COMPANY_CHAT_RECENT_SIGNALS = 8
@@ -927,7 +926,7 @@ COMPANY_CHAT_RELEVANT_SNAPSHOTS = 5
 
 
 def _check_chat_rate_limit(session, user_id: uuid.UUID) -> None:
-    since = datetime.now(timezone.utc) - timedelta(hours=1)
+    since = datetime.now(UTC) - timedelta(hours=1)
     count = session.execute(
         select(func.count())
         .select_from(ChatMessageRow)
@@ -945,7 +944,7 @@ def _check_chat_rate_limit(session, user_id: uuid.UUID) -> None:
 
 def _load_chat_history(session, scope: str, subject_id: uuid.UUID, user_id: uuid.UUID) -> list[ChatMessage]:
     """This person's own earlier messages only: on a shared or public report, other viewers'
-    questions must never reach the AI (find.md #5)."""
+    questions must never reach the AI."""
     rows = session.execute(
         select(ChatMessageRow)
         .where(
@@ -954,7 +953,7 @@ def _load_chat_history(session, scope: str, subject_id: uuid.UUID, user_id: uuid
             ChatMessageRow.user_id == user_id,
         )
         .order_by(ChatMessageRow.created_at.desc())
-        .limit(CHAT_HISTORY_ROWS)
+        .limit(HISTORY_TURNS_KEPT * 2)  # user + assistant per turn
     ).scalars().all()
     return [ChatMessage(role=r.role, content=r.content) for r in reversed(rows)]
 

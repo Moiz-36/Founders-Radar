@@ -6,10 +6,10 @@ import pytest
 from backend.chat import qa
 from backend.discovery import competitor_finder, search, source_finder
 from backend.discovery.search import SearchResult
+from backend.report import assembler
 from backend.report.charts import render_report_charts
 from backend.report.diff_util import MAX_CHARS, render_diff_html
 from backend.report.pdf_renderer import render_report_html
-
 
 # --- Report rendering ----------------------------------------------------------------------
 
@@ -177,9 +177,8 @@ def test_stream_answer_sends_trimmed_history(monkeypatch):
     assert len(captured["m"]) == 1 + qa.HISTORY_TURNS_KEPT * 2 + 1
 
 
-# --- find.md #23: ungrounded claims don't reach a report as fact ----------------------------
+# --- Ungrounded claims don't reach a report as fact ----------------------------
 
-from backend.report import assembler  # noqa: E402
 
 
 def _card(what_changed, validated):

@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { createDemoStatusCache } from "@/lib/demo";
 import { createClient } from "@/lib/supabase/client";
 
-// Whether the signed-in user is the shared demo account (find.md section 8). Remembered per
+// Whether the signed-in user is the shared demo account. Remembered per
 // user and shared by every component; re-checked when the sign-in changes, so leaving the demo
 // for a real account (without a page reload) drops the banner. False until known: the API
 // routes and database rules refuse demo writes regardless, so this only decides what the

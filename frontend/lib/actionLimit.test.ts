@@ -5,7 +5,7 @@ function fakeSupabase(result: { data: unknown; error: unknown }) {
   return { rpc: vi.fn(async () => result) };
 }
 
-describe("limitAction (find.md #25)", () => {
+describe("limitAction", () => {
   it("lets the action through and records it", async () => {
     const supabase = fakeSupabase({ data: true, error: null });
     expect(await limitAction(supabase, "prices", "c1")).toBeNull();

@@ -16,6 +16,8 @@ from urllib.parse import urlparse
 
 import requests
 from bs4 import BeautifulSoup
+from openai import APIError
+from playwright.sync_api import Error as PlaywrightError
 
 from backend.collectors.base import USER_AGENT, render_with_playwright
 from backend.discovery.search import SearchResult, web_search
@@ -94,7 +96,7 @@ def _fetch_homepage_text(website: str) -> str:
 
     try:
         return _page_text(render_with_playwright(website, timeout_ms=HOMEPAGE_TIMEOUT_MS))
-    except Exception:
+    except PlaywrightError:
         return ""
 
 
@@ -113,7 +115,7 @@ def _profile_company(company_name: str, website: str | None, description: str | 
 
     try:
         profile = complete_json(PROFILE_PROMPT, info, max_tokens=1024)
-    except Exception:
+    except (APIError, ValueError):  # Groq failure, or a reply that isn't JSON
         # Profiling only sharpens the search queries — fall back to name-only discovery
         # rather than failing the whole request.
         profile = {}

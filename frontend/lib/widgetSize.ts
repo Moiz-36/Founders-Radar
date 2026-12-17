@@ -1,7 +1,7 @@
 import { WidgetSize } from "@/lib/types";
 
 // Must match dashboard_widgets_size_check in infra/sql/schema.sql. Checked before saving, so a
-// bad value is refused here with a clear message instead of only by the database (find.md #34).
+// bad value is refused here with a clear message instead of only by the database.
 export const WIDGET_SIZES: readonly WidgetSize[] = ["small", "medium", "large"];
 
 export function isWidgetSize(value: unknown): value is WidgetSize {

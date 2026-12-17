@@ -2,7 +2,8 @@
 
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import func, select, update
@@ -38,7 +39,6 @@ def test_first_run_reports_baselines(session, company, fake_llm):
     assert len(signals) == 2 and all(s.is_baseline and s.validated for s in signals)
     assert sorted(report.signal_ids) == sorted(s.id for s in signals)
     assert report.headline == "Test headline"
-    assert report.pdf_url is None  # PDFs are on demand now
     assert report.chart_data["volume_by_competitor"] == {"Rival": 2}
     assert report.visibility == "public"  # ownerless (pilot) company
     assert {s.priority for s in signals} == {"high", "medium"}  # pricing high+high, news low+high
@@ -154,7 +154,7 @@ def set_last_checked(session, company_id, when):
 def test_is_report_due(session, company, days_ago, interval, due):
     session.execute(update(TargetCompany).values(report_interval_days=interval))
     if days_ago is not None:
-        set_last_checked(session, company, datetime.now(timezone.utc) - timedelta(days=days_ago))
+        set_last_checked(session, company, datetime.now(UTC) - timedelta(days=days_ago))
     session.commit()
     assert main._is_report_due(session, session.get(TargetCompany, company)) is due
 
@@ -180,17 +180,16 @@ def test_claim_run_is_exclusive_and_recovers_stale_runs(session, company):
     assert sum(1 for r in results if r) == 1
 
     session.execute(update(TargetCompany).values(
-        run_started_at=datetime.now(timezone.utc) - timedelta(hours=1),
-        run_heartbeat_at=datetime.now(timezone.utc) - timedelta(hours=1)))
+        run_started_at=datetime.now(UTC) - timedelta(hours=1),
+        run_heartbeat_at=datetime.now(UTC) - timedelta(hours=1)))
     session.commit()
     assert main.claim_run(company)  # stale run reclaimed
-    import uuid
 
     assert not main.claim_run(uuid.uuid4())
 
 
 def set_run(session, company, started_minutes_ago, heartbeat_minutes_ago):
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     session.execute(update(TargetCompany).where(TargetCompany.id == company).values(
         run_status="running",
         run_started_at=now - timedelta(minutes=started_minutes_ago),
@@ -199,14 +198,14 @@ def set_run(session, company, started_minutes_ago, heartbeat_minutes_ago):
 
 
 def test_a_slow_run_that_is_still_alive_is_never_claimed_twice(session, company):
-    # find.md #17: a run slowed down by AI rate limits passed the 45-minute mark and a second
+    # A run slowed down by AI rate limits passed the 45-minute mark and a second
     # run was started on the same company while the first was still working.
     set_run(session, company, started_minutes_ago=120, heartbeat_minutes_ago=1)
     assert not main.claim_run(company)
 
 
 def test_a_run_whose_instance_died_can_be_restarted_within_minutes(session, company):
-    # find.md #16: a run killed with its instance showed "running" for 45 minutes, blocking
+    # A run killed with its instance showed "running" for 45 minutes, blocking
     # "Run now". Without a heartbeat for 5 minutes it counts as dead.
     set_run(session, company, started_minutes_ago=10, heartbeat_minutes_ago=6)
     assert main.claim_run(company)
@@ -225,7 +224,7 @@ def test_heartbeat_is_written_while_a_run_is_going(session, company, monkeypatch
 
     monkeypatch.setattr(main, "run_pipeline_for_target", slow_run)
     main.execute_claimed_run(company, run_id)
-    assert datetime.now(timezone.utc) - seen["heartbeat"] < timedelta(seconds=5)
+    assert datetime.now(UTC) - seen["heartbeat"] < timedelta(seconds=5)
 
 
 def test_an_old_run_cannot_overwrite_the_status_of_a_newer_one(session, company):
@@ -260,7 +259,7 @@ def test_scheduled_pass_isolates_failures_and_orders_by_overdue(session, make_co
     b = make_company(name="B", sources={"CB": [("general", "https://b.example")]})
     c = make_company(name="C", sources={"CC": [("general", "https://c.example")]})
     main.run_pipeline_for_target(a)
-    month_ago = datetime.now(timezone.utc) - timedelta(days=30)
+    month_ago = datetime.now(UTC) - timedelta(days=30)
     session.execute(update(Source).where(Source.url == "https://a.example").values(last_checked_at=month_ago))
     session.execute(update(Report).values(created_at=month_ago))
     session.commit()
@@ -286,7 +285,7 @@ def test_scheduled_pass_respects_time_budget(make_company, fake_web, fake_llm, m
 @pytest.mark.parametrize(("flag", "step"), [("AUTO_FUNDING_LOOKUP", "lookup_missing_funding"),
                                             ("AUTO_PRICE_EXTRACTION", "refresh_company_prices")])
 def test_automatic_market_steps_can_be_switched_off(company, fake_web, fake_llm, monkeypatch, flag, step):
-    # find.md #38: turn off an expensive step with an environment setting, no code change.
+    # Turn off an expensive step with an environment setting, no code change.
     calls = []
     monkeypatch.setattr(main, step, lambda company_id: calls.append(company_id))
     main.execute_claimed_run(company, main.claim_run(company))

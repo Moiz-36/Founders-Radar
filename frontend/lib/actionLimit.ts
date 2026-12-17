@@ -1,4 +1,4 @@
-// Per-user hourly limits on expensive actions (find.md #25). The database function
+// Per-user hourly limits on expensive actions. The database function
 // record_action() (infra/sql/schema.sql) checks the signed-in user's count for the last hour
 // and records the action in audit_events in one step. Call it after the route's own
 // login/ownership check and before calling the pipeline.

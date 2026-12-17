@@ -1,7 +1,6 @@
-"""find.md #25 (per-user limits on expensive actions) and #37 (a record of who ran, shared or
-deleted what), both on the audit_events table in infra/sql/schema.sql."""
+"""Per-user limits on expensive actions, and a record of who ran, shared or deleted what: both
+on the audit_events table in infra/sql/schema.sql."""
 
-import uuid
 
 import psycopg
 import pytest

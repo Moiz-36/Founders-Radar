@@ -11,7 +11,7 @@ export function pipelineHeaders(extra?: Record<string, string>): Record<string, 
 }
 
 // Turns a failed pipeline response into this route's response. A 404 (e.g. a competitor
-// deleted while its refresh ran, find.md #33) and a 503 (a missing setting) keep their status
+// deleted while its refresh ran) and a 503 (a missing setting) keep their status
 // and the backend's reason; anything else is a 502 with `fallback` as the message.
 export async function pipelineErrorResponse(response: Response, fallback: string): Promise<Response> {
   if (response.status === 404 || response.status === 503 || response.status === 429) {

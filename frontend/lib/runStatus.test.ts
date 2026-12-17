@@ -6,12 +6,12 @@ const minutesAgo = (m: number) => new Date(NOW - m * 60_000).toISOString();
 
 describe("isActiveRun (must match backend/main.py claim_run)", () => {
   it("treats a long run that is still sending heartbeats as running", () => {
-    // find.md #17: a slow run passed 45 minutes and the page said it had failed.
+    // A slow run passed 45 minutes and the page said it had failed.
     expect(isActiveRun({ run_status: "running", run_started_at: minutesAgo(120), run_heartbeat_at: minutesAgo(1) }, NOW)).toBe(true);
   });
 
   it("treats a run with no heartbeat for 5 minutes as dead", () => {
-    // find.md #16: a dead run blocked "Run now" for 45 minutes.
+    // A dead run blocked "Run now" for 45 minutes.
     expect(isActiveRun({ run_status: "running", run_started_at: minutesAgo(10), run_heartbeat_at: minutesAgo(6) }, NOW)).toBe(false);
   });
 

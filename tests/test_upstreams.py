@@ -1,5 +1,5 @@
 """Outside services can be pointed at a local fake (the end-to-end tests do), and fixture sites
-on 127.0.0.1 can be fetched locally without reopening the SSRF guard (find.md #7) in production."""
+on 127.0.0.1 can be fetched locally without reopening the SSRF guard in production."""
 
 from backend.collectors import base
 from backend.settings import env_url
@@ -28,7 +28,7 @@ def test_allowlisted_host_can_be_fetched_locally(monkeypatch):
 
 
 def test_allowlist_ignored_on_cloud_run(monkeypatch):
-    # A stray FETCH_ALLOW_HOSTS on the deployed service must not reopen the SSRF hole (#7).
+    # A stray FETCH_ALLOW_HOSTS on the deployed service must not reopen the SSRF hole.
     monkeypatch.setenv("K_SERVICE", "founders-radar-api")
     monkeypatch.setenv("FETCH_ALLOW_HOSTS", "127.0.0.1")
     assert not base.is_public_http_url("http://127.0.0.1:8765/pricing")

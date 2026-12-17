@@ -1,7 +1,7 @@
 """SQLAlchemy models matching infra/sql/schema.sql (the authoritative schema)."""
 
 import uuid
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import ARRAY, DateTime, Float, ForeignKey, Integer, String, Text
@@ -13,7 +13,7 @@ EMBEDDING_DIM = 384  # matches local sentence-transformers all-MiniLM-L6-v2 (see
 
 def _utcnow() -> datetime:
     # Timezone-aware, unlike the deprecated naive UTC helper, to match the TIMESTAMPTZ columns.
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 class Base(DeclarativeBase):
@@ -64,7 +64,7 @@ class Competitor(Base):
     stock_ticker: Mapped[str | None] = mapped_column(String)
     funding_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # True when a funding lookup filled in stock_ticker (a later lookup may correct it); a
-    # ticker the founder set is never replaced. See infra/sql/schema.sql (find.md #28).
+    # ticker the founder set is never replaced. See infra/sql/schema.sql.
     ticker_auto: Mapped[bool] = mapped_column(default=False)
     ticker_cleared: Mapped[bool] = mapped_column(default=False)
 
@@ -119,7 +119,7 @@ class Source(Base):
     url: Mapped[str] = mapped_column(String, nullable=False)
     last_content_hash: Mapped[str | None] = mapped_column(String)
     last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    # Hash of the pricing-page snapshot whose extraction found no plans (find.md #26).
+    # Hash of the pricing-page snapshot whose extraction found no plans.
     prices_checked_hash: Mapped[str | None] = mapped_column(String)
     # active: last collect() succeeded (or hasn't run yet). broken: last collect() raised
     # (robots.txt disallow, exhausted retries, an LLM error, etc.) — surfaced in the dashboard
@@ -184,9 +184,6 @@ class Report(Base):
     executive_summary: Mapped[str | None] = mapped_column(Text)
     signal_ids: Mapped[list[uuid.UUID] | None] = mapped_column(ARRAY(UUID(as_uuid=True)))
     chart_data: Mapped[dict | None] = mapped_column(JSONB)
-    # Legacy: PDFs used to be pre-rendered and uploaded on every run. They're rendered on
-    # demand now (backend/report/pdf_renderer.py), so new reports leave this NULL.
-    pdf_url: Mapped[str | None] = mapped_column(String)
     # private: owner only. public: anyone with the link (see infra/sql/schema.sql RLS).
     # Set explicitly in assemble_report() rather than relying on this default alone — the
     # ownerless ComplyDo pilot company's reports must stay public. See docs/decisions.md.

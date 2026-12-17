@@ -38,7 +38,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe("add-company draft", () => {
   it("starts competitor discovery only once when the button is clicked twice", async () => {
-    // find.md #13: a double click ran two searches and added every competitor twice.
+    // A double click ran two searches and added every competitor twice.
     const draft = await freshDraftModule();
     const api = fakeDiscoveryApi([{ name: "Rival", website: "https://rival.example", confidence: "high" }]);
     draft.updateDraft({ companyName: "Acme" });
@@ -54,7 +54,7 @@ describe("add-company draft", () => {
   });
 
   it("keeps search results when a competitor is renamed while its pages are being looked up", async () => {
-    // find.md #14: results were matched by name, so renaming mid-search lost them and left
+    // Results were matched by name, so renaming mid-search lost them and left
     // the card stuck on "searching".
     const draft = await freshDraftModule();
     const api = fakeDiscoveryApi([{ name: "Rival", website: null, confidence: "high" }]);
@@ -73,7 +73,7 @@ describe("add-company draft", () => {
   });
 
   it("never overwrites or duplicates a competitor the founder already added by hand", async () => {
-    // find.md #15: a found competitor with the same name as a hand-added one was added again,
+    // A found competitor with the same name as a hand-added one was added again,
     // and its search results were written over the founder's own links.
     const draft = await freshDraftModule();
     const api = fakeDiscoveryApi([
@@ -113,7 +113,7 @@ describe("add-company draft", () => {
   });
 });
 
-describe("draft belongs to one signed-in user (find.md #30)", () => {
+describe("draft belongs to one signed-in user", () => {
   beforeEach(() => window.sessionStorage.clear());
 
   it("is cleared when a different user opens the page in the same tab", async () => {
@@ -137,7 +137,7 @@ describe("draft belongs to one signed-in user (find.md #30)", () => {
   });
 });
 
-describe("an expired login during discovery (find.md #31)", () => {
+describe("an expired login during discovery", () => {
   beforeEach(() => window.sessionStorage.clear());
   afterEach(() => vi.unstubAllGlobals());
 

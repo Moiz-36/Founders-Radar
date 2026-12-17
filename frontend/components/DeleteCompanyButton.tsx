@@ -27,7 +27,7 @@ export function DeleteCompanyButton({
   const [error, setError] = useState<string | null>(null);
   const isDemo = useIsDemo();
 
-  // The demo account can't delete anything (find.md section 8).
+  // The demo account can't delete anything.
   if (isDemo) return null;
 
   async function handleConfirm() {

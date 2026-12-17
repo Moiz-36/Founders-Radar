@@ -1,4 +1,4 @@
-"""Fills the shared, read-only demo account (find.md section 8) with a realistic example.
+"""Fills the shared, read-only demo account with a realistic example.
 
     python -m backend.db.demo_seed demo@your-domain
 
@@ -16,7 +16,7 @@ company is misrepresented and the demo never fetches anything.
 import hashlib
 import sys
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -61,11 +61,11 @@ COMPETITORS = {
             "feature": ["what's new: kanban boards. gantt charts.",
                         "what's new: kanban boards. gantt charts. ai task summaries for every project."],
             "job_posting": ["careers: 2 open roles. senior backend engineer. product designer.",
-                            "careers: 6 open roles. senior backend engineer. product designer. "
-                            "3 account executives (emea). head of sales, germany."],
+                            ("careers: 6 open roles. senior backend engineer. product designer. "
+                             "3 account executives (emea). head of sales, germany.")],
             "news": ["taskhive raises series a to grow its team (points: 41)",
-                     "taskhive raises series a to grow its team (points: 41) "
-                     "taskhive opens berlin office (points: 77)"],
+                     ("taskhive raises series a to grow its team (points: 41) "
+                      "taskhive opens berlin office (points: 77)")],
         },
         [("Starter", 12, "month", "user"), ("Pro", 18, "month", "user"), ("Enterprise", None, None, None)],
         [("Seed", 400, 2_500_000, None, "Northstar Ventures"), ("Series A", 120, 14_000_000, 70_000_000, "Bluegate Capital")],
@@ -74,8 +74,8 @@ COMPETITORS = {
         "https://plannery.example", False,
         {
             "pricing": ["basic $6 per user per month. plus $11 per user per month.",
-                        "basic $6 per user per month. plus $11 per user per month. "
-                        "new: plannery for teams $199 per year flat for up to 25 users."],
+                        ("basic $6 per user per month. plus $11 per user per month. "
+                         "new: plannery for teams $199 per year flat for up to 25 users.")],
             "feature": ["release notes: mobile app. offline mode.",
                         "release notes: mobile app. offline mode. two-way sync with northwind tasks."],
             "review": ["4.3 out of 5 from 812 reviews. users like the mobile app.",
@@ -175,7 +175,7 @@ def seed_demo(session: Session, email: str, force: bool = False) -> uuid.UUID:
             f"{email} owns {owned} compan{'y' if owned == 1 else 'ies'} and isn't the demo account; "
             "seeding would delete them. Check the email, or pass --force if it really is the demo."
         )
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     session.execute(
         text("INSERT INTO profiles (id, company_name, is_demo) VALUES (:id, :name, true) "
              "ON CONFLICT (id) DO UPDATE SET is_demo = true, company_name = :name"),
@@ -248,16 +248,16 @@ def seed_demo(session: Session, email: str, force: bool = False) -> uuid.UUID:
 
     reports = [
         (16, baseline, "First look at TaskHive, Plannery and Orbit Boards",
-         "This first report records what each competitor offers today: their prices, features, open roles and "
-         "reviews. Later reports compare against it."),
+         ("This first report records what each competitor offers today: their prices, features, open roles and "
+          "reviews. Later reports compare against it.")),
         (9, [s for s in changes if s.created_at < now - timedelta(days=5)],
          "TaskHive is hiring a European sales team",
-         "TaskHive went from 2 to 6 open roles, mostly sales in Germany. Plannery added two-way sync with Northwind "
-         "Tasks. Orbit Boards started hiring for machine learning."),
+         ("TaskHive went from 2 to 6 open roles, mostly sales in Germany. Plannery added two-way sync with Northwind "
+          "Tasks. Orbit Boards started hiring for machine learning.")),
         (2, [s for s in changes if s.created_at >= now - timedelta(days=5)],
          "TaskHive raised prices; Plannery launched a flat-price plan",
-         "TaskHive's Starter plan rose from $10 to $12 per user. Plannery's new Teams plan costs $199 a year for up "
-         "to 25 users. TaskHive also opened a Berlin office and added AI summaries."),
+         ("TaskHive's Starter plan rose from $10 to $12 per user. Plannery's new Teams plan costs $199 a year for up "
+          "to 25 users. TaskHive also opened a Berlin office and added AI summaries.")),
     ]
     for days_ago, signals, headline, summary in reports:
         by_competitor: dict[str, int] = {}

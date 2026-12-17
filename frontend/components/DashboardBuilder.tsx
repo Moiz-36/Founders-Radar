@@ -95,7 +95,7 @@ export function DashboardBuilder({
   const [widgets, setWidgets] = useState<DashboardWidget[]>(initialWidgets);
   const [showForm, setShowForm] = useState(widgets.length === 0);
   const [draggedId, setDraggedId] = useState<string | null>(null);
-  // Demo visitors can rearrange and resize on screen, but nothing is saved (find.md section 8).
+  // Demo visitors can rearrange and resize on screen, but nothing is saved.
   const isDemo = useIsDemo();
   const [error, setError] = useState<string | null>(null);
 

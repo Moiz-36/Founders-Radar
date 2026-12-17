@@ -631,7 +631,7 @@ CREATE POLICY "owner read access" ON price_plans
         )
     );
 
--- Chat is private to each person (2026-12-10, find.md #5/#6). Before this, the backend fed a
+-- Chat is private to each person. Before this, the backend fed a
 -- report's chat history from ALL viewers into the AI for the next viewer, and the owner saw
 -- every visitor's questions. Each message now records who asked; the backend only ever loads
 -- that person's own history, and each person can read only their own messages.
@@ -652,7 +652,7 @@ DROP POLICY IF EXISTS "own messages only" ON chat_messages;
 CREATE POLICY "own messages only" ON chat_messages
     FOR SELECT USING (user_id = auth.uid());
 
--- Run heartbeat (2026-12-10, find.md #16/#17). A run writes run_heartbeat_at every minute while
+-- Run heartbeat. A run writes run_heartbeat_at every minute while
 -- it's alive; one with no heartbeat for 5 minutes is treated as dead (its instance was shut
 -- down) and may be started again, instead of blocking "Run now" for 45 minutes. A slow but
 -- alive run keeps beating, so it's never claimed twice. run_id identifies the current run, so
@@ -660,7 +660,7 @@ CREATE POLICY "own messages only" ON chat_messages
 ALTER TABLE target_companies ADD COLUMN IF NOT EXISTS run_heartbeat_at TIMESTAMPTZ;
 ALTER TABLE target_companies ADD COLUMN IF NOT EXISTS run_id UUID;
 
--- Market data upkeep (2026-12-11, find.md #26/#28).
+-- Market data upkeep.
 -- prices_checked_hash: the snapshot hash of a pricing page whose extraction found no plans,
 -- so the same page isn't sent to the AI again on every run. A changed page is tried again.
 ALTER TABLE sources ADD COLUMN IF NOT EXISTS prices_checked_hash TEXT;
@@ -683,7 +683,7 @@ DROP TRIGGER IF EXISTS competitors_ticker_user_set ON competitors;
 CREATE TRIGGER competitors_ticker_user_set BEFORE UPDATE ON competitors
     FOR EACH ROW EXECUTE FUNCTION mark_ticker_user_set();
 
--- Audit trail and per-user limits (2026-12-11, find.md #25/#37).
+-- Audit trail and per-user limits.
 -- audit_events records who ran, shared or deleted what. Users can read their own rows and
 -- nothing else; nobody writes to it directly (no insert/update/delete policy), so a user can't
 -- erase their history or reset a limit. Rows come only from record_action() and the triggers
@@ -785,7 +785,7 @@ DROP TRIGGER IF EXISTS target_companies_delete_audit ON target_companies;
 CREATE TRIGGER target_companies_delete_audit BEFORE DELETE ON target_companies
     FOR EACH ROW EXECUTE FUNCTION audit_company_delete();
 
--- Demo mode (2026-12-11, find.md section 8): one shared, read-only demo account.
+-- Demo mode: one shared, read-only demo account.
 -- profiles.is_demo marks it. Set it by hand in the SQL editor (or with backend/db/demo_seed.py);
 -- nobody can set or clear it on their own profile, or "Try the demo" could sign visitors into
 -- someone's own account.

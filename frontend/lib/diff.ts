@@ -1,7 +1,6 @@
-// Word-level diff via LCS — the "raw diff view alongside the LLM summary" from
-// docs/10-competitive-feature-research.md's quick win #2, computed client-side since the web
-// report page fetches snapshot content directly from Supabase rather than through the
-// backend. Mirrors backend/report/diff_util.py's difflib-based equivalent used for the PDF.
+// Word-level diff (longest common subsequence), computed in the browser because the report
+// page reads snapshot content straight from Supabase, not through the backend. The PDF gets
+// the same diff from backend/report/diff_util.py.
 export interface DiffSegment {
   type: "equal" | "insert" | "delete";
   text: string;

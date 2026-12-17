@@ -8,7 +8,11 @@ it now runs as a container on Cloud Run (see infra/cloud_function/Dockerfile for
 import os
 import uuid
 
-from backend.main import claim_run, execute_claimed_run, run_pipeline_for_all_active_companies
+from backend.main import (
+    claim_run,
+    execute_claimed_run,
+    run_pipeline_for_all_active_companies,
+)
 
 
 def run_weekly_pipeline(request) -> tuple[dict, int]:

@@ -37,7 +37,7 @@ test.describe("market data", () => {
     await expect(page.getByText("Series A", { exact: true })).toBeVisible();
   });
 
-  test("simultaneous price refreshes store each plan once (find.md #2)", async () => {
+  test("simultaneous price refreshes store each plan once", async () => {
     const { competitorId } = await companyWithMarketData();
     await admin.from("price_plans").delete().eq("competitor_id", competitorId);
     await admin.from("sources").update({ prices_checked_hash: null }).eq("competitor_id", competitorId);
@@ -49,7 +49,7 @@ test.describe("market data", () => {
     expect(plans?.map((p) => p.plan).sort()).toEqual(["Enterprise", "Pro", "Starter"]);
   });
 
-  test("simultaneous funding lookups store each round once (find.md #3)", async () => {
+  test("simultaneous funding lookups store each round once", async () => {
     const { competitorId } = await companyWithMarketData();
     await admin.from("funding_rounds").delete().eq("competitor_id", competitorId);
 

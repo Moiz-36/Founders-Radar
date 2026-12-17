@@ -3,7 +3,7 @@ import type { PricePlan } from "@/lib/types";
 // Paid plans split into groups that can honestly be compared: one currency, and either flat
 // prices or one per-unit kind ("per seat"). Prices aren't converted between currencies, and a
 // per-seat price isn't comparable to a flat one, so ranking them in one list was misleading
-// (find.md #11). Each group is sorted cheapest first and has its own bar scale (`max`).
+//. Each group is sorted cheapest first and has its own bar scale (`max`).
 
 export interface PriceGroup {
   key: string;

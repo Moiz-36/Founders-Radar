@@ -139,9 +139,8 @@ export type WidgetDisplay =
 // Width on the widget wall's 3-column grid: one column, two, or the full row.
 export type WidgetSize = "small" | "medium" | "large";
 
-// What to break the chart down by. null = auto (mirrors the pre-2026-09-14 implicit rule:
-// source_type when scoped to one competitor, competitor otherwise) — kept for widget rows
-// saved before this was a real, persisted choice.
+// What to break the chart down by. null = auto: source_type when scoped to one competitor,
+// competitor otherwise. Widget rows saved before this choice existed hold null.
 export type WidgetGroupBy = "competitor" | "source_type" | "priority" | "week";
 
 export interface DashboardWidget {

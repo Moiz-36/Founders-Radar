@@ -1,10 +1,14 @@
-"""find.md section 8: demo mode. One shared, read-only demo account."""
+"""Demo mode: one shared, read-only demo account."""
 
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import psycopg
 import pytest
+from fastapi.testclient import TestClient
 
+from backend import main
+from backend.db import demo_seed
 from tests.conftest import as_user
 
 
@@ -72,9 +76,8 @@ def test_nobody_can_make_their_own_account_the_demo(db_conn, make_user):
     # Otherwise "Try the demo" could sign visitors into an attacker's account.
     uid = make_user()
     db_conn.execute("INSERT INTO profiles (id) VALUES (%s) ON CONFLICT DO NOTHING", (uid,))
-    with as_user(db_conn, uid):
-        with pytest.raises(psycopg.errors.InsufficientPrivilege):
-            db_conn.execute("UPDATE profiles SET is_demo = true WHERE id = %s", (uid,))
+    with as_user(db_conn, uid), pytest.raises(psycopg.errors.InsufficientPrivilege):
+        db_conn.execute("UPDATE profiles SET is_demo = true WHERE id = %s", (uid,))
 
 
 def test_ordinary_users_still_write_their_own_data(db_conn, make_user):
@@ -86,15 +89,13 @@ def test_ordinary_users_still_write_their_own_data(db_conn, make_user):
 
 # --- The seed script -----------------------------------------------------------------------
 
-from datetime import datetime, timedelta, timezone  # noqa: E402
 
-from backend.db import demo_seed  # noqa: E402
 
 DEMO_EMAIL = "demo@foundersradar.app"
 
 
 def counts(db_conn, user_id):
-    one = lambda sql: db_conn.execute(sql, (user_id,)).fetchone()[0]  # noqa: E731
+    one = lambda sql: db_conn.execute(sql, (user_id,)).fetchone()[0]
     company = "SELECT id FROM target_companies WHERE owner_id = %s"
     return {
         "companies": one("SELECT count(*) FROM target_companies WHERE owner_id = %s"),
@@ -127,7 +128,7 @@ def test_seed_dates_look_recent(session, db_conn, make_user):
     demo_seed.seed_demo(session, DEMO_EMAIL)
     latest = db_conn.execute("SELECT max(r.created_at) FROM reports r JOIN target_companies t "
                              "ON t.id = r.target_company_id WHERE t.owner_id = %s", (uid,)).fetchone()[0]
-    assert datetime.now(timezone.utc) - latest < timedelta(days=8)
+    assert datetime.now(UTC) - latest < timedelta(days=8)
 
 
 def test_every_report_lists_signals_that_exist(session, db_conn, make_user):
@@ -156,10 +157,7 @@ def test_seed_leaves_other_accounts_alone(session, db_conn, make_user, make_comp
 
 # --- Backend: runs, sign-in token, chat ------------------------------------------------------
 
-from fastapi.testclient import TestClient  # noqa: E402
 
-from backend import main  # noqa: E402
-from tests.test_api import fake_chat  # noqa: E402, F401 - fixture
 
 client = TestClient(main.app)
 

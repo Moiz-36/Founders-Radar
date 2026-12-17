@@ -1,8 +1,14 @@
 import pytest
 
 from backend.analysis import analyst
-from backend.analysis.analyst import AnalystOutput, _parse, analyze_change, summarize_baseline
+from backend.analysis.analyst import (
+    AnalystOutput,
+    _parse,
+    analyze_change,
+    summarize_baseline,
+)
 from backend.analysis.validator import validate_signal
+from backend.collectors import COLLECTOR_BY_SOURCE_TYPE
 from backend.scoring.scorer import PRIORITY_RUBRIC, score_signal
 
 PAGE = (
@@ -67,8 +73,6 @@ def test_score_signal(source_type, significance, expected):
 
 
 def test_every_source_type_has_a_rubric_entry():
-    from backend.collectors import COLLECTOR_BY_SOURCE_TYPE
-
     assert set(COLLECTOR_BY_SOURCE_TYPE) == set(PRIORITY_RUBRIC)
 
 

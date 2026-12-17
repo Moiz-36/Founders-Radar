@@ -3,7 +3,7 @@ import path from "node:path";
 import { defineConfig, devices } from "@playwright/test";
 import { E2E } from "./e2e/env";
 
-// End-to-end tests (find.md section 6): the real Next.js app and the real FastAPI backend
+// End-to-end tests: the real Next.js app and the real FastAPI backend
 // against a local Supabase (`npx supabase start` in the repo root). Groq, Tavily, Yahoo, HN
 // and the competitor websites are all served by e2e/fake_upstream.py, so no paid or outside
 // call is made. Run: npm run e2e

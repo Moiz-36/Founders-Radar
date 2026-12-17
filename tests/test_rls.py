@@ -7,6 +7,7 @@ import uuid
 import psycopg
 import pytest
 
+from backend.collectors import COLLECTOR_BY_SOURCE_TYPE
 from tests.conftest import SCHEMA_SQL, as_user
 
 
@@ -97,7 +98,7 @@ def test_owner_can_share_and_flip_visibility(db_conn, world):
 
 
 def test_chat_history_is_visible_only_to_whoever_wrote_it(db_conn, world):
-    # find.md #5: each person sees only their own chat. The owner no longer sees invited
+    # Each person sees only their own chat. The owner no longer sees invited
     # viewers' questions mixed into their history, and an invited viewer can now see their own
     # (before, the policy's join through target_companies hid it from everyone but the owner).
     db_conn.execute("INSERT INTO report_shares (report_id, email) VALUES (%s, 'invited@example.com')", (world["report"],))
@@ -139,8 +140,6 @@ def test_profile_created_by_signup_trigger(db_conn, world):
 
 
 def test_source_type_constraint_matches_collectors(db_conn, world):
-    from backend.collectors import COLLECTOR_BY_SOURCE_TYPE
-
     for source_type in COLLECTOR_BY_SOURCE_TYPE:
         db_conn.execute("INSERT INTO sources (competitor_id, source_type, url) VALUES (%s, %s, 'u')",
                         (world["competitor"], source_type))

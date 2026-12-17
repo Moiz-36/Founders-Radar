@@ -49,7 +49,7 @@ def test_complete_json_gives_up_after_the_retry_budget(monkeypatch):
 
 
 def test_wait_budget_fails_fast_when_groq_asks_for_too_long(monkeypatch):
-    # find.md #12: the price/funding routes give up after 60s, but a rate-limited call could
+    # The price/funding routes give up after 60s, but a rate-limited call could
     # sleep 3 x 65s and then save anyway, so a retry click started an overlapping job.
     sleeps = []
     monkeypatch.setattr(llm.time, "sleep", sleeps.append)
@@ -116,7 +116,7 @@ class _FakeStreamClient:
 
 
 def test_chat_stream_waits_out_a_short_rate_limit(monkeypatch):
-    # find.md #18: chat failed outright on the first 429 even when Groq asked for a few seconds.
+    # Chat failed outright on the first 429 even when Groq asked for a few seconds.
     sleeps = []
     monkeypatch.setattr(llm.time, "sleep", sleeps.append)
     client = _FakeStreamClient(rate_limit_error("try again in 3s"), ["Hel", "lo"])

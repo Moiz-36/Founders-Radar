@@ -4,7 +4,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createIpLimiter, startDemoSession } from "@/lib/demo";
 import { pipelineHeaders } from "@/lib/pipelineFetch";
 
-// "Try the demo" (find.md section 8). Signs the visitor into the shared, read-only demo
+// "Try the demo". Signs the visitor into the shared, read-only demo
 // account: the pipeline asks Supabase's admin API for a one-time sign-in token (POST
 // /demo/session, no email sent), and verifyOtp turns it into the usual session cookie, so every
 // login check and database rule applies unchanged. Posted to by a plain <form>, so it answers

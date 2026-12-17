@@ -35,7 +35,7 @@ class SignalCard:
     diff_html: str | None
     diff_truncated: bool
     # False when the claim failed the grounding check (backend/analysis/validator.py): shown
-    # as "Unverified" and kept out of the executive summary (find.md #23).
+    # as "Unverified" and kept out of the executive summary.
     validated: bool = True
 
 

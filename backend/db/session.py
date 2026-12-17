@@ -10,7 +10,7 @@ from backend.settings import env_int
 DATABASE_URL = os.environ["DATABASE_URL"]
 
 # Use Supabase's connection pooler URL in production. Sessions are kept short (none is held
-# open across an AI call, find.md #20), so a small pool is enough; a request that can't get a
+# open across an AI call), so a small pool is enough; a request that can't get a
 # connection gives up after 10s instead of hanging.
 engine = create_engine(
     DATABASE_URL,

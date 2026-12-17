@@ -1,5 +1,5 @@
 """One local HTTP server that stands in for everything the backend calls outside the app during
-the end-to-end tests (find.md section 6): Groq (OpenAI-compatible chat completions, JSON mode
+the end-to-end tests: Groq (OpenAI-compatible chat completions, JSON mode
 and streaming), Tavily search, Yahoo's chart endpoint, HN Algolia search, and a few fixture
 competitor websites. No real AI or search call is made, so the tests are free and repeatable.
 

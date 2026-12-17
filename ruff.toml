@@ -1,0 +1,6 @@
+# Checked in CI (.github/workflows/ci.yml). On top of ruff's defaults:
+#   E402    imports belong at the top of the file
+#   PLC0415 ...not inside functions (mark real exceptions with a reason)
+#   B904    `raise ... from err` inside `except`, so the cause isn't lost
+[lint]
+extend-select = ["E402", "PLC0415", "B904"]

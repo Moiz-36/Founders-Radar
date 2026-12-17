@@ -2,7 +2,7 @@
 
 New code deployed before infra/sql/schema.sql is applied to Supabase otherwise fails only
 when a feature touches the new table or column ("column ... does not exist"), far from the
-cause (find.md #1). Checked once at startup; the result is logged and shown by /health.
+cause. Checked once at startup; the result is logged and shown by /health.
 """
 
 from sqlalchemy import inspect

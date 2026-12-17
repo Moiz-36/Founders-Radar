@@ -1,19 +1,27 @@
 """The FastAPI app over HTTP (in-process), plus the scheduled service's entrypoint."""
 
-import sys
+import http.server
+import importlib.util
 import threading
 import time
 import types
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
+from openai import RateLimitError
 from sqlalchemy import select, update
 
-from backend import main
+from backend import browser, main
+from backend.chat import qa
+from backend.collectors.base import render_with_playwright
 from backend.db.models import ChatMessage, Report, TargetCompany
+from backend.discovery import CompetitorCandidate, SourceCandidate
+from backend.report import pdf_renderer
+from backend.report.pdf_renderer import render_report_pdf
 
 client = TestClient(main.app)
 MISSING = "00000000-0000-0000-0000-000000000000"
@@ -46,7 +54,7 @@ def test_health_and_shared_secret(monkeypatch):
 
 
 def test_on_cloud_run_a_missing_secret_locks_the_api_instead_of_opening_it(monkeypatch):
-    # find.md #8: the secret check was a no-op when PIPELINE_SHARED_SECRET was unset, so a
+    # The secret check was a no-op when PIPELINE_SHARED_SECRET was unset, so a
     # deploy that dropped it left the public Cloud Run URL open to runs, chat and DB writes.
     monkeypatch.setenv("K_SERVICE", "founders-radar-api")  # Cloud Run sets this on every instance
     monkeypatch.setattr(main, "PIPELINE_SHARED_SECRET", "")
@@ -117,7 +125,7 @@ def test_run_starts_in_background_and_rejects_double_start(session, company, fak
 
 def test_stale_running_status_does_not_block_forever(session, company, fake_llm):
     session.execute(update(TargetCompany).values(
-        run_status="running", run_started_at=datetime.now(timezone.utc) - timedelta(hours=2)))
+        run_status="running", run_started_at=datetime.now(UTC) - timedelta(hours=2)))
     session.commit()
     assert client.post(f"/run/{company}").status_code == 202
     assert wait_for_run(session, company) == "done"
@@ -133,8 +141,6 @@ def test_discover_competitors_validates_input(body):
 
 
 def test_discover_endpoints_return_candidates(monkeypatch):
-    from backend.discovery import CompetitorCandidate, SourceCandidate
-
     monkeypatch.setattr(main, "find_competitors", lambda n, w, d: [CompetitorCandidate("Rival", "https://r", "high")])
     monkeypatch.setattr(main, "find_sources", lambda n, w: [SourceCandidate("news", n)])
     assert client.post("/discover/competitors", json={"company_name": " Acme "}).json() == {
@@ -172,21 +178,6 @@ def report_id(session, company, fake_llm):
 
 
 @pytest.fixture
-def fake_chat(monkeypatch):
-    from backend.chat import qa
-
-    prompts = []
-
-    def stream(messages, max_tokens, **kwargs):
-        prompts.append(messages)
-        yield "Answer "
-        yield "text."
-
-    monkeypatch.setattr(qa, "stream_text", stream)
-    return prompts
-
-
-@pytest.fixture
 def asker(make_user):
     return make_user()
 
@@ -208,7 +199,7 @@ def test_report_chat_streams_persists_and_uses_history(session, report_id, fake_
 
 
 def test_report_chat_history_is_private_to_each_user(report_id, fake_chat, make_user):
-    # find.md #5: on a public/shared report, every viewer's questions used to be fed to the AI
+    # On a public/shared report, every viewer's questions used to be fed to the AI
     # as "history" for the next viewer, who could simply ask what others had asked.
     first, second = make_user(), make_user()
     ask("report", report_id, "Is our layoff plan visible here?", first)
@@ -217,7 +208,7 @@ def test_report_chat_history_is_private_to_each_user(report_id, fake_chat, make_
 
 
 def test_chat_needs_to_know_who_is_asking(report_id, company, fake_chat):
-    # find.md #6: the backend refuses chat that isn't from a signed-in user (the frontend
+    # The backend refuses chat that isn't from a signed-in user (the frontend
     # sends the user id only after checking the session).
     for scope, subject in (("report", report_id), ("company", company)):
         response = client.post(f"/chat/{scope}/{subject}", json={"question": "hi"})
@@ -245,8 +236,6 @@ def test_chat_rate_limit_is_per_user(session, report_id, company, fake_chat, mak
 
 
 def test_chat_llm_failure_gives_a_message_and_saves_nothing(session, report_id, monkeypatch, asker):
-    from backend.chat import qa
-
     def broken(messages, max_tokens, **kwargs):
         raise RuntimeError("groq down")
         yield  # pragma: no cover
@@ -259,11 +248,8 @@ def test_chat_llm_failure_gives_a_message_and_saves_nothing(session, report_id, 
 
 
 def test_chat_says_the_ai_is_busy_when_rate_limited(session, report_id, monkeypatch, asker):
-    # find.md #18: a rate limit looked like a crash ("something went wrong").
-    import httpx
-    from openai import RateLimitError
+    # A rate limit looked like a crash ("something went wrong").
 
-    from backend.chat import qa
 
     def limited(messages, max_tokens, **kwargs):
         response = httpx.Response(429, request=httpx.Request("POST", "https://api.groq.com"))
@@ -300,7 +286,6 @@ def test_pdf_endpoint(report_id, monkeypatch):
 def test_real_pdf_render(session, report_id):
     """Renders through real headless Chromium if Playwright's browser is installed locally."""
     pytest.importorskip("playwright")
-    from backend.report.pdf_renderer import render_report_pdf
 
     try:
         pdf = render_report_pdf(session, session.get(Report, report_id))
@@ -327,6 +312,9 @@ class CountingPlaywright:
 
             def goto(self, url, **kwargs):
                 time.sleep(0.3)  # long enough for the other thread to try launching too
+
+            def wait_for_load_state(self, state, **kwargs):
+                pass
 
             def content(self):
                 return "<html><body>pricing</body></html>"
@@ -362,13 +350,11 @@ class CountingPlaywright:
 
 
 def test_only_one_chromium_runs_at_a_time(session, report_id, monkeypatch):
-    # find.md #4: a run rendering a page while someone downloads a PDF (or two runs at once)
+    # A run rendering a page while someone downloads a PDF (or two runs at once)
     # launched two Chromiums in one instance.
-    from backend.collectors.base import render_with_playwright
-    from backend.report.pdf_renderer import render_report_pdf
 
     fake = CountingPlaywright()
-    monkeypatch.setitem(sys.modules, "playwright.sync_api", fake.module)
+    monkeypatch.setattr(browser, "sync_playwright", fake.module.sync_playwright)
     report = session.get(Report, report_id)
     errors = []
 
@@ -404,9 +390,6 @@ class _Req:
 
 
 def test_scheduled_entrypoint(session, company, fake_llm, monkeypatch):
-    import importlib.util
-    from pathlib import Path
-
     path = Path(__file__).resolve().parent.parent / "infra" / "cloud_function" / "main.py"
     spec = importlib.util.spec_from_file_location("cloud_function_main", path)
     entry = importlib.util.module_from_spec(spec)
@@ -424,17 +407,15 @@ def test_scheduled_entrypoint(session, company, fake_llm, monkeypatch):
 
 
 def test_pdf_browser_cannot_reach_the_network(session, report_id, monkeypatch):
-    # find.md #24: report text comes from an AI reading third-party pages. Even if markup ever
+    # Report text comes from an AI reading third-party pages. Even if markup ever
     # slipped through, the PDF's Chromium must not fetch anything from the network.
     pytest.importorskip("playwright")
-    import http.server
 
-    from backend.report import pdf_renderer
 
     hits = []
 
     class Handler(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):  # noqa: N802 - http.server's naming
+        def do_GET(self):
             hits.append(self.path)
             self.send_response(200)
             self.end_headers()
@@ -460,7 +441,6 @@ def test_pdf_browser_cannot_reach_the_network(session, report_id, monkeypatch):
 
 
 def test_chat_can_be_switched_off(report_id, company, fake_chat, asker, monkeypatch):
-    # find.md #38
     monkeypatch.setenv("CHAT_ENABLED", "false")
     for path in (f"/chat/report/{report_id}", f"/chat/company/{company}"):
         response = client.post(path, json={"question": "hi", "user_id": str(asker)})
