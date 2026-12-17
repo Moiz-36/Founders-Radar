@@ -37,3 +37,53 @@ def test_scheduled_pass_finishes_before_the_scheduler_gives_up_on_it():
     assert config["retry_config"]["max_retry_attempts"] == 2
     one_company = 5 * 60
     assert main.SCHEDULED_TIME_BUDGET_SECONDS + one_company <= deadline
+
+
+# --- CI: .github/workflows/ci.yml runs every suite on each push and pull request -----------
+
+CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+
+
+def _ci():
+    import yaml
+
+    assert CI_WORKFLOW.exists(), "no CI workflow: nothing runs the tests when code is pushed"
+    return yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))
+
+
+def _run_lines(job: dict) -> list[str]:
+    return [line.strip() for step in job["steps"] for line in step.get("run", "").splitlines()]
+
+
+def _index(lines: list[str], fragment: str) -> int:
+    matches = [i for i, line in enumerate(lines) if fragment in line]
+    assert matches, f"no step runs {fragment!r}"
+    return matches[0]
+
+
+def test_ci_runs_on_every_push_and_pull_request():
+    ci = _ci()
+    triggers = ci.get("on", ci.get(True))  # PyYAML reads the bare key `on` as True
+    assert "push" in triggers and "pull_request" in triggers
+
+
+def test_ci_downloads_the_embedding_model_before_the_offline_test_run():
+    # conftest.py sets HF_HUB_OFFLINE=1 and blocks the network, so a fresh CI machine must
+    # fetch the model first or every embedding test fails.
+    lines = _run_lines(_ci()["jobs"]["backend"])
+    download = _index(lines, f"SentenceTransformer('{EMBEDDING_MODEL}')")
+    assert _index(lines, "python -m pytest") > download
+
+
+def test_ci_checks_the_frontend_with_unit_tests_types_and_a_production_build():
+    lines = _run_lines(_ci()["jobs"]["frontend"])
+    for command in ("npm ci", "npm test", "npx tsc --noEmit", "npm run build"):
+        _index(lines, command)
+
+
+def test_ci_starts_local_supabase_and_the_repo_venv_before_the_e2e_run():
+    # playwright.config.ts runs the backend from <repo>/.venv and needs local Supabase up.
+    lines = _run_lines(_ci()["jobs"]["e2e"])
+    e2e = _index(lines, "npm run e2e")
+    assert _index(lines, "python -m venv .venv") < e2e
+    assert _index(lines, "supabase start") < e2e
