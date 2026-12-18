@@ -158,6 +158,9 @@ export default function LandingPage() {
             </Link>
             <TryDemoButton />
           </div>
+          <p className="mt-3 text-xs text-ink-muted dark:text-ink-muted-dark">
+            The demo can take up to 30 seconds to open the first time.
+          </p>
         </div>
         <HeroPreviewPanel />
       </section>
