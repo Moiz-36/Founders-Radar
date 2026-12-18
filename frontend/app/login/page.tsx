@@ -117,14 +117,14 @@ function LoginForm() {
               <TryDemoButton className="flex h-9 w-full items-center justify-center rounded-lg border border-info-border bg-info-bg text-sm font-semibold text-brand transition hover:brightness-95 dark:border-info-border-dark dark:bg-info-bg-dark dark:text-info-dark" />
               {!demoProblem && (
                 <p className="mt-1.5 text-center text-xs text-ink-muted dark:text-ink-muted-dark">
-                  The demo can take up to 30 seconds to open the first time.
+                  The demo can take up to a minute to open the first time.
                 </p>
               )}
               {demoProblem && (
                 <p className="mt-1.5 text-xs text-critical dark:text-critical-dark">
                   {demoProblem === "busy"
                     ? "Too many demo sign-ins from your network. Try again in a minute."
-                    : "The demo is still starting up. Please try again in a few seconds."}
+                    : "Something went wrong opening the demo. Please try again later."}
                 </p>
               )}
             </div>

@@ -40,6 +40,13 @@ test.describe("demo mode", () => {
     await expect(page.getByLabel("Password", { exact: true })).toHaveCount(0);
   });
 
+  test("the waiting page shown while the backend wakes up retries on its own and opens the demo", async ({ page }) => {
+    await page.goto("/demo/starting?attempt=2");
+    await expect(page.getByRole("heading", { name: "Starting the demo" })).toBeVisible();
+    await expect(page).toHaveURL(/\/dashboard/);
+    await expect(page.getByText("You're viewing a demo. Changes are disabled.")).toBeVisible();
+  });
+
   test("write buttons are disabled and write API routes refuse the demo user", async ({ page }) => {
     const { companyId, competitorId } = await demoIds();
     await tryDemo(page);

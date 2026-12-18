@@ -1,17 +1,18 @@
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
-import { createIpLimiter, startDemoSession } from "@/lib/demo";
+import { classifyTokenResponse, createIpLimiter, nextDemoStep, parseDemoAttempt, startDemoSession } from "@/lib/demo";
 import { pipelineHeaders } from "@/lib/pipelineFetch";
 
 // "Try the demo". Signs the visitor into the shared, read-only demo
 // account: the pipeline asks Supabase's admin API for a one-time sign-in token (POST
 // /demo/session, no email sent), and verifyOtp turns it into the usual session cookie, so every
 // login check and database rule applies unchanged. Posted to by a plain <form>, so it answers
-// with redirects.
+// with redirects. While the backend is still starting up, it redirects to /demo/starting, which
+// waits and posts here again with the next attempt number.
 const limiter = createIpLimiter(10, 60_000);
 
-// Room for a cold-starting backend (the token request itself gives up after 20s).
+// Room for one 15s wait on the backend plus the sign-in itself.
 export const maxDuration = 30;
 
 export async function POST(request: NextRequest) {
@@ -32,19 +33,19 @@ export async function POST(request: NextRequest) {
     }
   );
 
+  const form = await request.formData().catch(() => null);
+  const attempt = parseDemoAttempt(form?.get("attempt")?.toString());
   const result = await startDemoSession({
     ip,
     limiter,
     fetchToken: async (signal) => {
       const base = process.env.PIPELINE_API_BASE_URL;
-      if (!base) return null;
+      if (!base) return { kind: "failed" };
       const res = await fetch(`${base}/demo/session`, { method: "POST", headers: pipelineHeaders(), body: "", signal });
-      if (!res.ok) return null;
-      return ((await res.json()) as { token_hash?: string }).token_hash ?? null;
+      return classifyTokenResponse(res);
     },
     verify: (tokenHash) => supabase.auth.verifyOtp({ token_hash: tokenHash, type: "email" }),
   });
 
-  const target = result.ok ? "/dashboard" : `/login?demo=${result.status === 429 ? "busy" : "unavailable"}`;
-  return NextResponse.redirect(new URL(target, request.url), 303);
+  return NextResponse.redirect(new URL(nextDemoStep(result, attempt), request.url), 303);
 }

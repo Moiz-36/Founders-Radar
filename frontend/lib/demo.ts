@@ -50,38 +50,70 @@ export function createIpLimiter(max: number, windowMs: number) {
   };
 }
 
-type DemoSessionResult = { ok: true } | { ok: false; status: 429 | 503 };
+// What asking the backend for a sign-in token produced. "warming" means the backend is still
+// starting (Cloud Run scales to zero, so the first visitor after a quiet spell waits for it);
+// "failed" means it answered with a real error.
+export type TokenResult = { kind: "token"; hash: string } | { kind: "warming" } | { kind: "failed" };
+
+export type DemoSessionResult = { ok: true } | { ok: false; reason: "busy" | "warming" | "failed" };
 
 const DEMO_SIGN_IN_ATTEMPTS = 3;
 
+// Tries of the sign-in while the backend starts, the first click included. With a 15s wait
+// per try, about a minute and a quarter before a slow start is reported as an error.
+export const DEMO_WARMUP_ATTEMPTS = 5;
+
+// Cloud Run answers 502/503/504 itself while no instance is ready yet; any other error, or an
+// answer without a token, comes from the backend and is a real failure.
+export async function classifyTokenResponse(res: Response): Promise<TokenResult> {
+  if ([502, 503, 504].includes(res.status)) return { kind: "warming" };
+  if (!res.ok) return { kind: "failed" };
+  const hash = ((await res.json().catch(() => ({}))) as { token_hash?: string }).token_hash;
+  return hash ? { kind: "token", hash } : { kind: "failed" };
+}
+
 // The "Try the demo" flow: the backend gets a one-time sign-in token from Supabase's admin API,
 // and `verify` exchanges it for a normal session cookie. No demo password exists anywhere.
-// A backend that doesn't answer within timeoutMs (e.g. a slow cold start) is given up on and
-// the request cancelled, so the visitor gets "try again" instead of a hung page.
+// A backend that doesn't answer within timeoutMs, or can't be reached, is taken to be starting
+// up: the request is cancelled and the visitor is sent to a page that waits and tries again.
 export async function startDemoSession(deps: {
   ip: string;
   limiter: ReturnType<typeof createIpLimiter>;
-  fetchToken: (signal: AbortSignal) => Promise<string | null>;
+  fetchToken: (signal: AbortSignal) => Promise<TokenResult>;
   verify: (tokenHash: string) => Promise<{ error: unknown }>;
   timeoutMs?: number;
 }): Promise<DemoSessionResult> {
-  if (!deps.limiter.allow(deps.ip)) return { ok: false, status: 429 };
+  if (!deps.limiter.allow(deps.ip)) return { ok: false, reason: "busy" };
   // Supabase keeps one pending sign-in token per user: when two visitors start the demo at once,
   // the later token replaces the earlier one and its verify fails. A fresh token, after a short
   // random pause so the two visitors don't collide again, almost always succeeds.
   for (let attempt = 1; attempt <= DEMO_SIGN_IN_ATTEMPTS; attempt++) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), deps.timeoutMs ?? 20_000);
-    const tokenHash = await deps
+    const timer = setTimeout(() => controller.abort(), deps.timeoutMs ?? 15_000);
+    const result = await deps
       .fetchToken(controller.signal)
-      .catch(() => null)
+      .catch((): TokenResult => ({ kind: "warming" }))
       .finally(() => clearTimeout(timer));
-    if (controller.signal.aborted || !tokenHash) return { ok: false, status: 503 };
-    const { error } = await deps.verify(tokenHash);
+    if (controller.signal.aborted || result.kind === "warming") return { ok: false, reason: "warming" };
+    if (result.kind === "failed") return { ok: false, reason: "failed" };
+    const { error } = await deps.verify(result.hash);
     if (!error) return { ok: true };
     if (attempt < DEMO_SIGN_IN_ATTEMPTS) await new Promise((r) => setTimeout(r, 50 + Math.random() * 200));
   }
-  return { ok: false, status: 503 };
+  return { ok: false, reason: "failed" };
+}
+
+// Where the sign-in sends the visitor next. `attempt` counts tries while the backend starts.
+export function nextDemoStep(result: DemoSessionResult, attempt: number): string {
+  if (result.ok) return "/dashboard";
+  if (result.reason === "busy") return "/login?demo=busy";
+  if (result.reason === "warming" && attempt < DEMO_WARMUP_ATTEMPTS) return `/demo/starting?attempt=${attempt + 1}`;
+  return "/login?demo=unavailable";
+}
+
+export function parseDemoAttempt(value: string | null | undefined): number {
+  if (!value || !/^\d+$/.test(value)) return 1;
+  return Math.min(Math.max(Number(value), 1), DEMO_WARMUP_ATTEMPTS);
 }
 
 interface SessionClient {
